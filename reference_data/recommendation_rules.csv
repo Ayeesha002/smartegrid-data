@@ -1,0 +1,6 @@
+rule_id,condition,recommendation,category
+R001,Repeated high consumption during unoccupied periods,Review standby loads and switch off unused equipment.,Energy saving
+R002,Repeated peak-period consumption,Consider shifting flexible loads to off-peak periods where practical.,Cost optimisation
+R003,HVAC consumption unusually high relative to baseline,Review HVAC schedules and temperature settings.,Energy saving
+R004,Solar generation exceeds current building demand,Consider storing surplus generation or exporting it if supported.,Renewable energy
+R005,Frequent anomaly alerts for the same meter,Inspect the meter data and connected equipment for possible faults.,Maintenance
