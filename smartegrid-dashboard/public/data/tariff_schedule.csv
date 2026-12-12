@@ -1,0 +1,4 @@
+tariff_id,day_type,time_start,time_end,rate_eur_per_kwh,tariff_label,source_type
+T_OFFPEAK,Weekday,22:00,07:00,0.18,Off-peak,synthetic_assumption
+T_PEAK,Weekday,07:00,22:00,0.25,Peak,synthetic_assumption
+T_WEEKEND,Weekend,00:00,23:59,0.2,Weekend,synthetic_assumption
