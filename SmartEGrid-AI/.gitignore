@@ -1,0 +1,42 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment variables
+.env
+.env.*
+
+# Testing cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# VS Code settings
+.vscode/
+
+# Generated analysis results
+data/ai_results.csv
+data/anomaly_results.csv
+data/hourly_profile.csv
+data/alerts.json
+data/recommendations.json
+data/complete_analysis.json
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Log files
+*.log
+
+# Build files
+build/
+dist/
+*.egg-info/
