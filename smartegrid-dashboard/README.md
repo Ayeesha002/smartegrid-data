@@ -1,47 +1,67 @@
-# SmartEGrid – Core React app & live usage charts
+# SmartEGrid dashboard
 
-No hardware needed: the 7-day CSV is replayed as "virtual smart meters" (1 second = 15 minutes of data, all 10 meters).
+React dashboard for live energy telemetry, with a browser CSV replay for demos and an integration mode for the SmartEGrid FastAPI backend.
 
 ## Run
-    npm install
-    npm run dev        # open http://localhost:5173
 
-## Data source switch (.env)
-- VITE_DATA_SOURCE=csv  → replays public/data/energy_readings_7d.csv in the browser
-- VITE_DATA_SOURCE=ws   → connects to VITE_WS_URL (FastAPI WebSocket)
+```bash
+npm ci
+npm run dev
+```
 
-To test ws mode before the team backend exists:
-    cd server && pip install fastapi uvicorn pandas && uvicorn replay_ws:app --port 8000
+Open `http://localhost:5173`.
 
-## Structure
-- src/types.ts                 – Reading shape (agree this JSON with the backend team)
-- src/stream/sources.ts        – CsvReplaySource / WebSocketSource
-- src/stream/useLiveReadings.ts – hook holding the rolling 24 h window per meter
-- src/components/LiveUsageChart.tsx – power curve, peak-tariff shading, anomaly dots
-- src/components/MeterLoadBars.tsx  – current load of all meters
+## Data source
 
-## Stage 5B: alerts, reports, recommendations, settings (Michel)
-- src/pages/                  – one file per screen (Dashboard.tsx is the 5A live view, moved out of App.tsx)
-- src/ux/                     – alert rules, settings and pricing, report export, placeholder recommendations
-- src/App.tsx                 – navigation and shared state
+The checked-in `.env` uses backend mode:
 
-Run `npm install` again: PDF export adds jspdf and jspdf-autotable.
+```dotenv
+VITE_DATA_SOURCE=ws
+VITE_API_BASE_URL=http://localhost:8000/api/v1
+VITE_WS_URL=ws://localhost:8000/ws/live
+```
 
-### What is still a stand-in
-No backend was available, so these run in the browser. The endpoint names are proposals to agree with the team.
+Use `VITE_DATA_SOURCE=backend` or the backward-compatible `VITE_DATA_SOURCE=ws` for integrated backend mode. Use `VITE_DATA_SOURCE=csv` for the independent browser demo. Backend mode uses:
 
-| Now | Replace with | Owner |
-|---|---|---|
-| Settings saved in localStorage | GET/PUT /api/v1/tariffs-schedules (plus alert thresholds) | 3A |
-| Alerts worked out in the browser | GET /api/v1/alerts, PATCH /api/v1/alerts/{id}, live pushes on /ws/live | 3A / 3B |
-| Reports built from the CSV | GET /api/v1/readings, POST /api/v1/reports | 3A / 3B |
-| Rule-based recommendations | GET/PATCH /api/v1/recommendations | 3C |
-| "Viewing as" switch | role from the login token | 6 |
+- `GET /health`
+- `GET /api/v1/meters` and `GET /api/v1/meters/{meter_id}` through the shared client
+- `GET /api/v1/meters/latest`
+- paginated `GET /api/v1/readings`
+- `GET /api/v1/summary`
+- `WS /ws/live` with `{ "type": "telemetry.updated", "version": "1.0", "data": [...] }` messages
 
-The "Viewing as" switch is not security. It does not restrict which meters a user sees; the server has to enforce that.
+The WebSocket client validates the envelope, merges readings by meter and timestamp, ignores older REST snapshots, and reconnects with bounded exponential backoff. A reconnect or initial backend load triggers a REST recovery sync. Summary requests refresh every five seconds using the observed simulated timestamp range, without refetching history. Requests are cancellable and stale syncs cannot replace newer readings.
 
-### To raise with the team
-- /ws/live currently sends an array of readings. Agree a message format for alerts too (for example {"type":"alert",...}).
-- In `ws` mode, Pause closes the socket and Resume does not reconnect (src/stream/sources.ts, 5A).
-- Some readings flagged "spike" or "sustained_high" in the sample CSV are very low (around 0.2 kW). Check with the data and AI leads.
-- `npm audit` reports issues in the pinned Vite/esbuild versions (development server).
+To exercise the WebSocket protocol without the team backend:
+
+```bash
+cd server
+pip install fastapi uvicorn pandas
+uvicorn replay_ws:app --port 8000
+```
+
+The replay server implements the WebSocket envelope only; backend REST endpoints still need to be running for the full backend-mode dashboard.
+
+## Project structure
+
+- `src/api/` – REST client and runtime response validation
+- `src/stream/` – CSV/WebSocket sources, reconnect handling, merge state, and the live-data hook
+- `src/components/LiveUsageChart.tsx` – power curve with tariff shading and anomaly dots
+- `src/components/MeterLoadBars.tsx` – current load by meter
+- `src/pages/` – dashboard, alerts, reports, recommendations, and settings
+- `src/ux/` – browser-only demo rules, settings, report export, and local storage
+
+The existing alerts, reports, and recommendations are deliberately available only in CSV/demo mode because their backend endpoints are not part of the current contract. Backend analytical fields such as cost, emissions, and anomaly counts remain unavailable when the API returns `null`; the UI does not invent replacement values.
+
+After a backend reconnect, the frontend resets its in-memory readings when the recovery snapshot is empty or older than the observed session. Without a backend session identifier, a restart that happens to replay an indistinguishable timestamp range cannot be detected perfectly.
+
+The role selector and settings are still browser-local demo controls. The role selector is not a security boundary; access control must be enforced by the backend.
+
+## Checks
+
+```bash
+npm test
+npm run build
+```
+
+`npm audit` may report vulnerabilities in the pinned development toolchain; dependency changes are outside this integration.

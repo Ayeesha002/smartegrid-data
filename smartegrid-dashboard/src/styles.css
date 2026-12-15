@@ -8,6 +8,11 @@ header { display:flex; flex-wrap:wrap; justify-content:space-between; align-item
 h1 { margin:0; font:600 28px/1.1 "IBM Plex Sans Condensed", sans-serif; }
 h2 { margin:0 0 4px; font-size:16px; font-weight:600; }
 .sub { margin:2px 0 0; color:var(--muted); }
+.source-status { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:13px; }
+.status-dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+.status-dot.connected, .status-dot.demo { background:var(--solar); }
+.status-dot.connecting, .status-dot.reconnecting, .status-dot.starting { background:var(--peak); }
+.status-dot.paused, .status-dot.stopped { background:var(--alert); }
 .controls { display:flex; gap:8px; flex-wrap:wrap; }
 select, button { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--grid); border-radius:6px; padding:6px 12px; cursor:pointer; }
 button:focus-visible, select:focus-visible { outline:2px solid var(--live); outline-offset:2px; }
@@ -30,6 +35,7 @@ nav a[aria-current="page"] { color:var(--ink); border-bottom-color:var(--live); 
 .badge { margin-left:6px; background:var(--alert); color:#fff; border-radius:9px; padding:0 7px; font-size:12px; }
 .toolbar { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:8px 0; }
 .toolbar.end { justify-content:flex-end; margin:0; }
+.controls-note { color:var(--muted); font-size:13px; }
 .toolbar button { text-transform:none; } .toolbar button::first-letter { text-transform:uppercase; }
 button[aria-pressed="true"] { border-color:var(--live); box-shadow:inset 0 0 0 1px var(--live); }
 button:disabled { opacity:.5; cursor:default; }
@@ -46,6 +52,8 @@ fieldset { border:0; margin:0; padding:0; min-width:0; display:grid; gap:16px; }
 .card.acknowledged strong { font-weight:500; } .card.resolved { opacity:.6; }
 .actions { display:flex; gap:8px; }
 .empty, .notice { color:var(--muted); }
+.connection-error { margin:0; }
+.metric-unavailable { color:var(--muted); font-weight:500; }
 .errors { color:var(--alert); }
 .scroll { overflow-x:auto; }
 table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; margin-bottom:8px; }

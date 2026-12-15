@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM"],
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "rootDir": "..",
+    "outDir": ".compiled"
+  },
+  "include": [
+    "../src/types.ts",
+    "../src/utils/time.ts",
+    "../src/api/validation.ts",
+    "../src/stream/mode.ts",
+    "../src/stream/protocol.ts",
+    "../src/stream/reconnect.ts",
+    "../src/stream/state.ts",
+    "../src/stream/summary.ts",
+    "./integration.test.ts"
+  ]
+}

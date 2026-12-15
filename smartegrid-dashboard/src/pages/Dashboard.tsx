@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { fetchMeter, isRequestCancelled } from "../api/client";
 import { useLiveReadings } from "../stream/useLiveReadings";
 import { LiveUsageChart } from "../components/LiveUsageChart";
 import { MeterLoadBars } from "../components/MeterLoadBars";
@@ -8,52 +9,99 @@ const band = { off_peak: "Off-peak", peak: "Peak", weekend: "Weekend" } as Recor
 type Live = ReturnType<typeof useLiveReadings>;
 
 // Stage 5A live view. The stream itself now lives in App so alerts keep arriving on every page.
-export function Dashboard({ history, latest, paused, togglePause, setSpeed }: Live) {
+export function Dashboard(live: Live) {
+  const { history, latest, paused, togglePause, setSpeed } = live;
   const [meter, setMeter] = useState("M001");
-  const series = history[meter] ?? [];
+  const activeMeter = latest.some(reading => reading.meter_id === meter) ? meter : latest[0]?.meter_id ?? meter;
+  const series = history[activeMeter] ?? [];
   const now = series[series.length - 1];
+  const [meterName, setMeterName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (live.mode !== "backend" || !activeMeter) {
+      setMeterName(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    fetchMeter(activeMeter, controller.signal)
+      .then(detail => setMeterName(detail.name))
+      .catch(error => {
+        if (!isRequestCancelled(error)) setMeterName(null);
+      });
+    return () => controller.abort();
+  }, [live.mode, activeMeter]);
 
   const day = useMemo(() => {
     const today = series.filter(r => now && r.timestamp.slice(0, 10) === now.timestamp.slice(0, 10));
-    const sum = (k: "energy_kwh" | "estimated_cost_eur" | "grid_emissions_kg_co2e") => today.reduce((a, r) => a + r[k], 0);
-    return { kwh: sum("energy_kwh"), eur: sum("estimated_cost_eur"), co2: sum("grid_emissions_kg_co2e"), spikes: today.filter(r => r.anomaly).length };
+    const sum = (k: "energy_kwh" | "estimated_cost_eur" | "grid_emissions_kg_co2e" | "solar_generation_kwh") => today.reduce((a, r) => a + (r[k] ?? 0), 0);
+    return {
+      kwh: sum("energy_kwh"),
+      eur: sum("estimated_cost_eur"),
+      co2: sum("grid_emissions_kg_co2e"),
+      solar: sum("solar_generation_kwh"),
+      averageW: today.length ? today.reduce((total, reading) => total + reading.power_w, 0) / today.length : null,
+      peakW: today.length ? Math.max(...today.map(reading => reading.power_w)) : null,
+      spikes: today.filter(r => r.anomaly).length,
+    };
   }, [series, now]);
 
-  if (!now) return <p className="loading">Connecting to meters…</p>;
+  if (!now) return <p className="loading">{latest.length ? "Loading meter history…" : "Connecting to meters…"}</p>;
+
+  const summary = live.summary;
+  const isBackend = live.mode === "backend";
+  const metric = (value: number | null | undefined, suffix = "") => value === null || value === undefined ? "Unavailable" : `${value.toFixed(2)}${suffix}`;
+  const tariff = now.tariff_band ? band[now.tariff_band] ?? now.tariff_band : "Unavailable";
+  const combinedLabel = live.latestSynchronized ? "Combined now" : "Combined observed";
+  const observedPeriod = isBackend && summary ? `${summary.start.slice(0, 10)} to ${summary.end.slice(0, 10)}` : undefined;
+  const hasTariffData = series.some(reading => reading.tariff_band !== null);
+  const hasAnomalyData = series.some(reading => reading.anomaly !== null || reading.anomaly_type !== null);
   return (
     <>
       <div className="toolbar end">
         <div className="controls">
-          <select value={meter} onChange={e => setMeter(e.target.value)} aria-label="Meter">
+          <select value={activeMeter} onChange={e => setMeter(e.target.value)} aria-label="Meter">
             {latest.map(r => <option key={r.meter_id} value={r.meter_id}>{r.meter_id} – {r.building_type}</option>)}
           </select>
-          <button onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>
-          <button onClick={() => setSpeed(1000)}>1×</button>
-          <button onClick={() => setSpeed(150)}>Fast</button>
+          {live.canControlReplay && <>
+            <button onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>
+            <button onClick={() => setSpeed(1000)}>1×</button>
+            <button onClick={() => setSpeed(150)}>Fast</button>
+          </>}
         </div>
+        <span className="controls-note">{isBackend ? (live.latestSynchronized ? "Live backend stream · meters synchronized" : "Live backend stream · waiting for a synchronized meter tick") : "Replay controls · 1 s = 15 min"}</span>
       </div>
 
       <section className="meter">
         <div className="readout"><span className="big">{(now.power_w / 1000).toFixed(2)}</span><span className="unit">kW now</span></div>
         <dl>
           <div><dt>Time</dt><dd>{now.timestamp.slice(0, 16)}</dd></div>
-          <div><dt>Tariff</dt><dd className={now.tariff_band}>{band[now.tariff_band] ?? now.tariff_band}</dd></div>
-          <div><dt>Today</dt><dd>{day.kwh.toFixed(2)} kWh</dd></div>
-          <div><dt>Cost today</dt><dd>€{day.eur.toFixed(2)}</dd></div>
-          <div><dt>CO₂ today</dt><dd>{day.co2.toFixed(2)} kg</dd></div>
-          <div><dt>Spikes today</dt><dd className={day.spikes ? "alert" : ""}>{day.spikes}</dd></div>
+          <div><dt>Tariff</dt><dd className={now.tariff_band ?? undefined}>{tariff}</dd></div>
+          <div><dt>{combinedLabel}</dt><dd>{(live.combinedLatestPower / 1000).toFixed(2)} kW</dd></div>
+          <div><dt>{isBackend ? "Total observed" : "Today"}</dt><dd>{isBackend ? metric(summary?.total_energy_kwh, " kWh") : `${day.kwh.toFixed(2)} kWh`}</dd></div>
+          <div><dt>{isBackend ? "Average meter-time" : "Average sample"}</dt><dd>{isBackend ? metric(summary?.average_power_w, " W") : metric(day.averageW, " W")}</dd></div>
+          <div><dt>{isBackend ? "Highest meter" : "Peak sample"}</dt><dd>{isBackend ? metric(summary?.peak_power_w, " W") : metric(day.peakW, " W")}</dd></div>
+          <div><dt>{isBackend ? "Solar generated" : "Solar today"}</dt><dd>{isBackend ? metric(summary?.total_solar_generation_kwh, " kWh") : `${day.solar.toFixed(2)} kWh`}</dd></div>
+          <div><dt>{isBackend ? "Total cost" : "Cost today"}</dt><dd>{isBackend ? metric(summary?.total_cost_eur, " EUR") : `€${day.eur.toFixed(2)}`}</dd></div>
+          <div><dt>{isBackend ? "Total CO₂" : "CO₂ today"}</dt><dd>{isBackend ? metric(summary?.total_emissions_kg_co2e, " kg") : `${day.co2.toFixed(2)} kg`}</dd></div>
+          <div><dt>{isBackend ? "Flagged" : "Spikes today"}</dt><dd className={isBackend ? "metric-unavailable" : day.spikes ? "alert" : ""}>{isBackend ? metric(summary?.anomaly_count) : day.spikes}</dd></div>
         </dl>
       </section>
 
       <section className="panel">
-        <h2>{meter} — last 24 hours</h2>
-        <p className="legend"><i className="l-live" /> Power <i className="l-peak" /> Peak tariff <i className="l-alert" /> Unusual spike</p>
+        <h2>{meterName ? `${activeMeter} — ${meterName}` : activeMeter} — last 24 hours</h2>
+        <p className="legend">
+          <i className="l-live" /> Power
+          {hasTariffData && <><i className="l-peak" /> Peak tariff</>}
+          {hasAnomalyData && <><i className="l-alert" /> Unusual spike</>}
+          {observedPeriod && ` · API summary: ${observedPeriod}`}
+        </p>
         <LiveUsageChart data={series} />
       </section>
 
       <section className="panel">
         <h2>All meters right now</h2>
-        <MeterLoadBars latest={latest} selected={meter} onSelect={setMeter} />
+        <MeterLoadBars latest={latest} selected={activeMeter} onSelect={setMeter} />
       </section>
     </>
   );

@@ -5,6 +5,7 @@ import { Alerts } from "./pages/Alerts";
 import { Settings } from "./pages/Settings";
 import { Reports } from "./pages/Reports";
 import { Recommendations } from "./pages/Recommendations";
+import { UnavailablePanel } from "./components/UnavailablePanel";
 import { addBatch, type Alert, type AlertState } from "./ux/alerts";
 import { DEFAULTS, price, type Role, type Settings as AppSettings } from "./ux/settings";
 import { useStored } from "./ux/storage";
@@ -28,15 +29,21 @@ export default function App() {
   }, []);
 
   // Deliberately keyed on new readings only, so a settings change does not rewrite past alerts.
-  useEffect(() => { if (live.latest.length) setAlerts(a => addBatch(a, live.latest, settings)); }, [live.latest]);
+  useEffect(() => {
+    if (live.mode === "csv" && live.latest.length) {
+      setAlerts(a => addBatch(a, live.latest, settings));
+    }
+  }, [live.latest, live.mode]);
 
-  const priced = useMemo(() => ({
+  const priced = useMemo(() => live.mode === "csv" ? ({
     ...live,
     latest: live.latest.map(r => price(r, settings.tariffs)),
     history: Object.fromEntries(Object.entries(live.history).map(([id, rows]) => [id, rows.map(r => price(r, settings.tariffs))])),
-  }), [live, settings]);
+  }) : live, [live, settings]);
 
-  const unread = alerts.filter(a => a.state === "unread").length;
+  // Alerts are still persisted for CSV/demo mode, but backend alert endpoints
+  // are not integrated yet, so demo counts must not appear in backend mode.
+  const unread = live.mode === "csv" ? alerts.filter(a => a.state === "unread").length : 0;
   const setState = (ids: string[], state: AlertState) => setAlerts(list => list.map(a => (ids.includes(a.id) ? { ...a, state } : a)));
 
   return (
@@ -44,10 +51,16 @@ export default function App() {
       <header>
         <div>
           <h1>SmartEGrid</h1>
-          <p className="sub">Simulated from 7-day meter data</p>
+          <p className="sub">{live.mode === "csv" ? "Simulated from 7-day meter data" : "Backend telemetry · Authentication pending"}</p>
         </div>
-        <label>Viewing as{" "}
-          <select value={role} onChange={e => setRole(e.target.value as Role)}>
+        <div className="source-status" role="status">
+          <span>{live.mode === "backend" ? "Backend" : "CSV demo"}</span>
+          <span className={`status-dot ${live.status}`} aria-hidden="true" />
+          <span>{live.status}</span>
+          {live.health && <span className="sub">API {live.health.version}</span>}
+        </div>
+        <label>{live.mode === "backend" ? "Role preview (demo only)" : "Viewing as"}{" "}
+          <select value={role} disabled={live.mode === "backend"} onChange={e => setRole(e.target.value as Role)}>
             <option value="administrator">Administrator</option>
             <option value="facility_manager">Facility manager</option>
             <option value="residential">Residential</option>
@@ -61,10 +74,17 @@ export default function App() {
           </a>
         ))}
       </nav>
+      {live.error && <p className="errors connection-error" role="alert">{live.error}</p>}
       {page === "live" && <Dashboard {...priced} />}
-      {page === "alerts" && <Alerts alerts={alerts} setState={setState} clear={() => setAlerts([])} />}
-      {page === "reports" && <Reports settings={settings} />}
-      {page === "recommendations" && <Recommendations settings={settings} />}
+      {page === "alerts" && (live.mode === "csv"
+        ? <Alerts alerts={alerts} setState={setState} clear={() => setAlerts([])} />
+        : <UnavailablePanel title="Alerts are not available in backend mode" detail="The current backend contract does not expose an alert feed. Backend anomaly fields remain available on readings when the server provides them." />)}
+      {page === "reports" && (live.mode === "csv"
+        ? <Reports settings={settings} />
+        : <UnavailablePanel title="Reports are not available in backend mode" detail="The current backend contract provides readings and a summary endpoint, but not the report-specific analytical fields used by this screen." />)}
+      {page === "recommendations" && (live.mode === "csv"
+        ? <Recommendations settings={settings} />
+        : <UnavailablePanel title="Recommendations are not available in backend mode" detail="The recommendations endpoint is not part of the current backend contract, so no browser-generated recommendations are shown for live backend data." />)}
       {page === "settings" && <Settings settings={settings} save={setSettings} canEdit={role === "administrator"} />}
     </main>
   );

@@ -18,7 +18,7 @@ function reasonsFor(r: Reading, s: Settings) {
   const out: string[] = [];
   if (r.power_w > th.maxW) out.push("Above power limit");
   else if (!isActiveHours(r, s) && r.power_w > th.offHoursW) out.push("High use outside operating hours");
-  if (s.useMeterFlags && r.anomaly) out.push(FLAGS[r.anomaly_type] ?? "Unusual reading");
+  if (s.useMeterFlags && r.anomaly) out.push(r.anomaly_type ? (FLAGS[r.anomaly_type] ?? "Unusual reading") : "Unusual reading");
   return out;
 }
 

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "tsc -p tests/tsconfig.json && node tests/.compiled/tests/integration.test.js"
   },
   "dependencies": {
     "jspdf": "4.2.1",

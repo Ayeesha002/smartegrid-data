@@ -9,7 +9,7 @@ export function dailyRows(readings: Reading[]): DayRow[] {
   for (const r of readings) {
     const date = r.timestamp.slice(0, 10);
     const d = days.get(date) ?? { date, kwh: 0, eur: 0, co2: 0, peakKw: 0, anomalies: 0 };
-    d.kwh += r.energy_kwh; d.eur += r.estimated_cost_eur; d.co2 += r.grid_emissions_kg_co2e; d.anomalies += r.anomaly ? 1 : 0;
+    d.kwh += r.energy_kwh; d.eur += r.estimated_cost_eur ?? 0; d.co2 += r.grid_emissions_kg_co2e ?? 0; d.anomalies += r.anomaly ? 1 : 0;
     const w = (slot.get(r.timestamp) ?? 0) + r.power_w / 1000;
     slot.set(r.timestamp, w); d.peakKw = Math.max(d.peakKw, w);
     days.set(date, d);

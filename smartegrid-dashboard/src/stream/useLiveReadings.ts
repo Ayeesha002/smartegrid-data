@@ -1,36 +1,295 @@
 import { useEffect, useRef, useState } from "react";
-import { CsvReplaySource, WebSocketSource, type ReadingSource } from "./sources";
-import type { Reading } from "../types";
+import {
+  fetchAllHistoricalReadings,
+  fetchEnergySummary,
+  fetchHealth,
+  fetchLatestReadings,
+  fetchMeters,
+  isRequestCancelled,
+  WS_URL,
+} from "../api/client";
+import type { EnergySummary, HealthResponse, Meter, Reading } from "../types";
+import { CsvReplaySource, WebSocketSource, type ReadingSource, type SourceStatus } from "./sources";
+import { dataSourceMode } from "./mode";
+import { mergeHistory, mergeLatest, type HistoryByMeter, type LatestByMeter } from "./state";
+import {
+  backendSnapshotRequiresReset,
+  SummaryRefreshCoordinator,
+  type ObservedRange,
+} from "./summary";
+import { comparableTimestamp } from "../utils/time";
 
-const WINDOW = 96; // keep last 24 h of 15-min points per meter
+const WINDOW = 96; // keep the dashboard's rolling 24 h window per meter
+const MODE = dataSourceMode(import.meta.env.VITE_DATA_SOURCE);
 
-export function useLiveReadings() {
-  const [history, setHistory] = useState<Record<string, Reading[]>>({});
-  const [latest, setLatest] = useState<Reading[]>([]);
+export interface LiveReadingsState {
+  mode: typeof MODE;
+  history: HistoryByMeter;
+  latest: Reading[];
+  meters: Meter[];
+  summary?: EnergySummary;
+  health?: HealthResponse;
+  status: SourceStatus;
+  error?: string;
+  paused: boolean;
+  canControlReplay: boolean;
+  combinedLatestPower: number;
+  latestTimestamp?: string;
+  latestSynchronized: boolean;
+  togglePause: () => void;
+  setSpeed: (ms: number) => void;
+}
+
+interface SyncContext {
+  run: number;
+  recovery: boolean;
+  streamReadings: Reading[];
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unable to read SmartEGrid data.";
+}
+
+function shouldResetBackendState(
+  current: ObservedRange | undefined,
+  restReadings: Reading[],
+  recovery: boolean,
+): boolean {
+  return recovery && backendSnapshotRequiresReset(current, restReadings);
+}
+
+export function useLiveReadings(): LiveReadingsState {
+  const [history, setHistory] = useState<HistoryByMeter>({});
+  const [latestByMeter, setLatestByMeter] = useState<LatestByMeter>({});
+  const [meters, setMeters] = useState<Meter[]>([]);
+  const [summary, setSummary] = useState<EnergySummary>();
+  const [health, setHealth] = useState<HealthResponse>();
+  const [status, setStatus] = useState<SourceStatus>("starting");
+  const [error, setError] = useState<string>();
   const [paused, setPaused] = useState(false);
-  const src = useRef<ReadingSource>();
+  const sourceRef = useRef<ReadingSource>();
+  const mountedRef = useRef(false);
+  const syncRunRef = useRef(0);
+  const syncControllerRef = useRef<AbortController>();
+  const syncContextRef = useRef<SyncContext>();
+  const summaryCoordinatorRef = useRef<SummaryRefreshCoordinator>();
+  const recoveryBaselineRef = useRef<ObservedRange>();
+  const recoveryFallbackRef = useRef(false);
+
+  const applyReadings = (readings: Reading[], source: "stream" | "rest" = "stream") => {
+    if (!mountedRef.current || readings.length === 0) return;
+    if (source === "stream" && syncContextRef.current?.recovery) {
+      syncContextRef.current.streamReadings.push(...readings);
+    }
+    if (
+      source === "stream"
+      && recoveryFallbackRef.current
+      && backendSnapshotRequiresReset(recoveryBaselineRef.current, readings)
+    ) {
+      clearBackendState();
+      recoveryFallbackRef.current = false;
+      recoveryBaselineRef.current = undefined;
+    }
+    summaryCoordinatorRef.current?.observe(readings);
+    setLatestByMeter(current => mergeLatest(current, readings));
+    setHistory(current => mergeHistory(current, readings, WINDOW));
+  };
+
+  const clearBackendState = () => {
+    summaryCoordinatorRef.current?.reset();
+    setLatestByMeter({});
+    setHistory({});
+    setSummary(undefined);
+  };
+
+  const syncFromRest = async (recovery = false) => {
+    if (MODE !== "backend" || !mountedRef.current) return;
+
+    syncControllerRef.current?.abort();
+    const controller = new AbortController();
+    syncControllerRef.current = controller;
+    const run = ++syncRunRef.current;
+    if (recovery && !recoveryBaselineRef.current) {
+      recoveryBaselineRef.current = summaryCoordinatorRef.current?.getObservedRange();
+    }
+    const context: SyncContext = { run, recovery, streamReadings: [] };
+    syncContextRef.current = context;
+    setError(undefined);
+
+    const [healthResult, metersResult, latestResult, historyResult] = await Promise.allSettled([
+      fetchHealth(controller.signal),
+      fetchMeters(controller.signal),
+      fetchLatestReadings(controller.signal),
+      fetchAllHistoricalReadings({}, controller.signal),
+    ]);
+
+    if (
+      !mountedRef.current
+      || run !== syncRunRef.current
+      || controller.signal.aborted
+      || syncContextRef.current !== context
+    ) return;
+
+    const failures: string[] = [];
+    if (healthResult.status === "fulfilled") setHealth(healthResult.value);
+    else if (!isRequestCancelled(healthResult.reason)) failures.push(errorMessage(healthResult.reason));
+
+    if (metersResult.status === "fulfilled") setMeters(metersResult.value.data);
+    else if (!isRequestCancelled(metersResult.reason)) failures.push(errorMessage(metersResult.reason));
+
+    const restLatest = latestResult.status === "fulfilled" ? latestResult.value.data : [];
+    const restHistory = historyResult.status === "fulfilled" ? historyResult.value : [];
+    const restSnapshotComplete = latestResult.status === "fulfilled" && historyResult.status === "fulfilled";
+    const reset = restSnapshotComplete && shouldResetBackendState(
+      summaryCoordinatorRef.current?.getObservedRange(),
+      [...restLatest, ...restHistory],
+      recovery,
+    );
+
+    if (reset) clearBackendState();
+    if (latestResult.status === "fulfilled") applyReadings(restLatest, "rest");
+    else if (!isRequestCancelled(latestResult.reason)) failures.push(errorMessage(latestResult.reason));
+    if (historyResult.status === "fulfilled") applyReadings(restHistory, "rest");
+    else if (!isRequestCancelled(historyResult.reason)) failures.push(errorMessage(historyResult.reason));
+
+    // If the backend restarted while the recovery request was in flight, keep
+    // telemetry events received during that request after clearing old state.
+    if (reset && context.streamReadings.length) {
+      applyReadings(context.streamReadings, "rest");
+    }
+
+    if (recovery) {
+      if (restSnapshotComplete) {
+        recoveryFallbackRef.current = false;
+        recoveryBaselineRef.current = undefined;
+      } else {
+        recoveryFallbackRef.current = true;
+        if (
+          backendSnapshotRequiresReset(recoveryBaselineRef.current, context.streamReadings)
+        ) {
+          clearBackendState();
+          applyReadings(context.streamReadings, "rest");
+          recoveryFallbackRef.current = false;
+          recoveryBaselineRef.current = undefined;
+        }
+      }
+    }
+
+    void summaryCoordinatorRef.current?.refresh();
+    if (failures.length) setError([...new Set(failures)].slice(0, 2).join(" "));
+    if (syncContextRef.current === context) syncContextRef.current = undefined;
+  };
 
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
-    const onTick = (batch: Reading[]) => {
-      setLatest(batch);
-      setHistory(h => {
-        const next = { ...h };
-        batch.forEach(r => { next[r.meter_id] = [...(next[r.meter_id] ?? []), r].slice(-WINDOW); });
-        return next;
-      });
+    const source = MODE === "backend"
+      ? new WebSocketSource(WS_URL)
+      : new CsvReplaySource();
+
+    sourceRef.current = source;
+    const callbacks = {
+      onReadings: (readings: Reading[]) => applyReadings(readings, "stream"),
+      onStatus: (nextStatus: SourceStatus) => {
+        if (!cancelled) {
+          setStatus(nextStatus);
+          setPaused(nextStatus === "paused");
+        }
+      },
+      onConnected: (reconnected: boolean) => {
+        if (!cancelled && reconnected) {
+          recoveryBaselineRef.current = summaryCoordinatorRef.current?.getObservedRange();
+          recoveryFallbackRef.current = false;
+          void syncFromRest(true);
+        }
+      },
+      onError: (sourceError: unknown) => {
+        if (!cancelled) setError(errorMessage(sourceError));
+      },
     };
-    (async () => {
-      const s = import.meta.env.VITE_DATA_SOURCE === "ws"
-        ? new WebSocketSource(import.meta.env.VITE_WS_URL)
-        : await new CsvReplaySource().init();
-      if (cancelled) return;
-      src.current = s; s.start(onTick);
-    })();
-    return () => { cancelled = true; src.current?.stop(); };
+
+    if (MODE === "backend") {
+      const coordinator = new SummaryRefreshCoordinator(
+        (start, end, signal) => fetchEnergySummary(start, end, undefined, signal),
+        nextSummary => {
+          if (!cancelled) setSummary(nextSummary);
+        },
+        summaryError => {
+          if (!cancelled) setError(errorMessage(summaryError));
+        },
+      );
+      summaryCoordinatorRef.current = coordinator;
+      coordinator.start();
+      source.start(callbacks);
+      void syncFromRest(false);
+    } else {
+      void (async () => {
+        try {
+          await (source as CsvReplaySource).init();
+          if (!cancelled) source.start(callbacks);
+        } catch (sourceError) {
+          if (!cancelled) {
+            setStatus("stopped");
+            setError(errorMessage(sourceError));
+          }
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      syncRunRef.current += 1;
+      syncContextRef.current = undefined;
+      syncControllerRef.current?.abort();
+      summaryCoordinatorRef.current?.stop();
+      summaryCoordinatorRef.current = undefined;
+      recoveryBaselineRef.current = undefined;
+      recoveryFallbackRef.current = false;
+      source.stop();
+      sourceRef.current = undefined;
+    };
   }, []);
 
-  const togglePause = () => { paused ? src.current?.setSpeed?.(1000) : src.current?.stop(); setPaused(!paused); };
-  const setSpeed = (ms: number) => { src.current?.setSpeed?.(ms); setPaused(false); };
-  return { history, latest, paused, togglePause, setSpeed };
+  const latest = Object.values(latestByMeter).sort((left, right) => left.meter_id.localeCompare(right.meter_id));
+  const latestTimestamp = latest.length
+    ? latest.reduce((latestValue, reading) => (
+      !latestValue || comparableTimestamp(reading.timestamp) > comparableTimestamp(latestValue) ? reading.timestamp : latestValue
+    ), "")
+    : undefined;
+  const latestSynchronized = latest.length > 0 && latest.every(reading => (
+    comparableTimestamp(reading.timestamp) === comparableTimestamp(latestTimestamp ?? "")
+  ));
+
+  const togglePause = () => {
+    const source = sourceRef.current;
+    if (!source) return;
+    if (paused) source.resume?.();
+    else source.pause?.();
+    setPaused(!paused);
+  };
+
+  const setSpeed = (ms: number) => {
+    sourceRef.current?.setSpeed?.(ms);
+    if (paused) sourceRef.current?.resume?.();
+    setPaused(false);
+  };
+
+  return {
+    mode: MODE,
+    history,
+    latest,
+    meters,
+    summary,
+    health,
+    status,
+    error,
+    paused,
+    canControlReplay: MODE === "csv",
+    combinedLatestPower: latest.reduce((total, reading) => total + reading.power_w, 0),
+    latestTimestamp,
+    latestSynchronized,
+    togglePause,
+    setSpeed,
+  };
 }
