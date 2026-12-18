@@ -98,6 +98,7 @@ export interface TelemetryUpdatedEvent {
 
 export type IncompleteWindowPolicy = "exclude" | "include_partial";
 export type AnalysisMode = "business_logic";
+export type AIAnalysisMode = "retrospective_batch" | "live_causal";
 export type RootAnalysisStatus = "complete" | "partial" | "empty";
 export type MeterAnalysisStatus = "complete" | "incomplete" | "insufficient_history" | "empty";
 export type ContextStatus =
@@ -115,6 +116,7 @@ export interface AnalysisRequest {
   aggregation_interval_seconds: number;
   incomplete_window_policy: IncompleteWindowPolicy;
   analysis_mode?: AnalysisMode;
+  ai_analysis_mode?: AIAnalysisMode | null;
 }
 
 export interface EnergyAnalysis {
@@ -161,6 +163,124 @@ export interface AnalysisAlert {
   action: string | null;
 }
 
+export type AIStatus =
+  | "not_requested"
+  | "complete"
+  | "incomplete_coverage"
+  | "insufficient_history"
+  | "empty"
+  | "unavailable_context";
+
+export type AIFindingType = "anomaly" | "spike" | "wastage";
+
+export interface AIAnalysisSummary {
+  total_readings: number;
+  total_energy_kwh: number;
+  total_anomalies: number;
+  total_spikes: number;
+  abnormal_spikes: number;
+  normal_peaks: number;
+  wastage_events: number;
+  wastage_hours: number;
+  potential_wasted_kwh: number;
+  wastage_percentage: number;
+  total_alerts: number;
+  total_recommendations: number;
+}
+
+export interface AIHourlyProfile {
+  profile_id: string;
+  meter_id: string;
+  hour: number;
+  average_kwh: number;
+  median_kwh: number;
+  observations: number;
+  classification: "PEAK" | "LOW" | "NORMAL";
+}
+
+export interface AIDailyTrend {
+  trend_id: string;
+  meter_id: string;
+  date: string;
+  energy_kwh: number;
+}
+
+export interface AIFinding {
+  finding_id: string;
+  meter_id: string;
+  finding_type: AIFindingType;
+  timestamp: string;
+  energy_kwh: number;
+}
+
+export interface AIConsumptionTrend {
+  trend_id: string;
+  meter_id: string;
+  timestamp: string;
+  energy_kwh: number;
+  occupied: boolean;
+  baseline_kwh: number | null;
+  anomaly: boolean;
+  spike: boolean;
+  abnormal_spike: boolean;
+  wastage: boolean;
+  findings: AIFinding[];
+}
+
+export interface AIRecommendation {
+  recommendation_id: string;
+  meter_id: string;
+  category: string;
+  priority: string;
+  message: string;
+  potential_savings_kwh: number | null;
+  peak_reduction_percentage: number | null;
+}
+
+export interface AIAlert {
+  alert_id: string;
+  meter_id: string;
+  alert_source: "ai_engine";
+  ai_analysis_mode: AIAnalysisMode;
+  alert_type: string;
+  severity: string;
+  timestamp: string;
+  message: string;
+  action: string | null;
+}
+
+export interface AILoadShifting {
+  scenario_id: string;
+  meter_id: string;
+  from_hour: number;
+  to_hour: number;
+  shifted_kwh: number;
+  original_peak: number;
+  new_peak: number;
+  peak_reduction: number;
+  reduction_percentage: number;
+  recommendation: string;
+}
+
+export interface AIAnalysis {
+  result_id: string;
+  meter_id: string;
+  ai_analysis_mode: AIAnalysisMode;
+  source_interval_seconds: number;
+  analysis_interval_seconds: number;
+  source_reading_count: number;
+  complete_window_count: number;
+  incomplete_window_count: number;
+  insufficient_history: boolean;
+  summary: AIAnalysisSummary;
+  hourly_profile: AIHourlyProfile[];
+  daily_trends: AIDailyTrend[];
+  consumption_trends: AIConsumptionTrend[];
+  load_shifting: AILoadShifting | null;
+  recommendations: AIRecommendation[];
+  alerts: AIAlert[];
+}
+
 export interface MeterAnalysisResult {
   result_id: string;
   meter_id: string;
@@ -180,12 +300,16 @@ export interface MeterAnalysisResult {
   cost_status: ContextStatus;
   carbon: CarbonAnalysis | null;
   carbon_status: ContextStatus;
+  ai_status: AIStatus;
+  ai_status_reason: string | null;
+  ai_analysis: AIAnalysis | null;
   alerts: AnalysisAlert[];
 }
 
 export interface AnalysisResponse {
   analysis_id: string;
   analysis_mode: AnalysisMode;
+  ai_analysis_mode: AIAnalysisMode | null;
   analysis_status: RootAnalysisStatus;
   meter_ids: string[];
   start: string;

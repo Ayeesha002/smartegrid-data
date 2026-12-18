@@ -5,6 +5,8 @@ import { LiveUsageChart } from "../components/LiveUsageChart";
 import { MeterLoadBars } from "../components/MeterLoadBars";
 import { AnalyticsMetric } from "../components/AnalyticsMetric";
 import { BusinessAnalysisPanel } from "../components/BusinessAnalysisPanel";
+import { AIAnalysisControls } from "../components/AIAnalysisControls";
+import { AIAnalysisPanel } from "../components/AIAnalysisPanel";
 import { AnalyticsStatePanel } from "../components/AnalyticsStatePanel";
 
 const band = { off_peak: "Off-peak", peak: "Peak", weekend: "Weekend" } as Record<string, string>;
@@ -73,6 +75,9 @@ export function Dashboard(live: Live) {
   const analysisResult = live.analysis.status === "available"
     ? live.analysis.data.results.find(result => result.meter_id === activeMeter)
     : undefined;
+  const aiAnalysisResult = live.aiAnalysis.status === "available"
+    ? live.aiAnalysis.data.results.find(result => result.meter_id === activeMeter)
+    : undefined;
   return (
     <>
       <div className="toolbar end">
@@ -117,11 +122,32 @@ export function Dashboard(live: Live) {
         <LiveUsageChart data={series} />
       </section>
 
+      {isBackend && (
+        <AIAnalysisControls
+          defaultMode="live_causal"
+          defaultHorizonHours={historyHorizonHours}
+          state={live.aiAnalysis}
+          onRun={live.requestAIAnalysis}
+        />
+      )}
+
       {isBackend && analysisResult && live.analysis.status === "available" && (
         <BusinessAnalysisPanel analysis={live.analysis.data} result={analysisResult} />
       )}
       {isBackend && !analysisResult && live.analysis.status !== "available" && live.analysis.status !== "empty" && (
         <AnalyticsStatePanel title="Business Logic" state={live.analysis} />
+      )}
+
+      {isBackend && aiAnalysisResult && live.aiAnalysis.status === "available" && (
+        <AIAnalysisPanel analysis={live.aiAnalysis.data} result={aiAnalysisResult} />
+      )}
+      {isBackend && (!aiAnalysisResult || live.aiAnalysis.status !== "available") && (
+        <AnalyticsStatePanel
+          title="AI Engine"
+          state={live.aiAnalysis.status === "available"
+            ? { status: "empty", detail: "No AI result is available for the selected meter." }
+            : live.aiAnalysis}
+        />
       )}
 
       <section className="panel">

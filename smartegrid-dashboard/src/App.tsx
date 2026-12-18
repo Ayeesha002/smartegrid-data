@@ -5,6 +5,7 @@ import { Alerts } from "./pages/Alerts";
 import { Settings } from "./pages/Settings";
 import { Reports } from "./pages/Reports";
 import { Recommendations } from "./pages/Recommendations";
+import { BackendRecommendations } from "./pages/BackendRecommendations";
 import { AnalyticsStatePanel } from "./components/AnalyticsStatePanel";
 import { BackendAlerts } from "./pages/BackendAlerts";
 import { addBatch, type Alert, type AlertState } from "./ux/alerts";
@@ -79,9 +80,12 @@ export default function App() {
       {page === "live" && <Dashboard {...priced} />}
       {page === "alerts" && (live.mode === "csv"
         ? <Alerts alerts={alerts} setState={setState} clear={() => setAlerts([])} />
-        : live.analysis.status === "available"
-          ? <BackendAlerts alerts={live.analysis.data.results.flatMap(result => result.alerts)} />
-          : <AnalyticsStatePanel title="Alerts" state={live.analysis} />)}
+        : <BackendAlerts
+          analysis={live.analysis}
+          aiAnalysis={live.aiAnalysis}
+          defaultHorizonHours={live.historyHorizonHours}
+          requestAIAnalysis={live.requestAIAnalysis}
+        />)}
       {page === "reports" && (live.mode === "csv"
         ? <Reports settings={settings} />
         : <AnalyticsStatePanel title="Reports" state={{
@@ -91,11 +95,7 @@ export default function App() {
         }} />)}
       {page === "recommendations" && (live.mode === "csv"
         ? <Recommendations settings={settings} />
-        : <AnalyticsStatePanel title="Recommendations" state={{
-          status: "unavailable",
-          reason: "backend-contract-pending",
-          detail: "The recommendations endpoint is not part of the current backend contract, so no browser-generated recommendations are shown for live backend data.",
-        }} />)}
+        : <BackendRecommendations live={live} />)}
       {page === "settings" && (live.mode === "csv"
         ? <Settings settings={settings} save={setSettings} canEdit={role === "administrator"} />
         : <AnalyticsStatePanel title="Settings" state={{

@@ -1,5 +1,17 @@
 import type {
   EnergySummary,
+  AIAlert,
+  AIAnalysis,
+  AIAnalysisMode,
+  AIAnalysisSummary,
+  AIConsumptionTrend,
+  AIDailyTrend,
+  AIFinding,
+  AIHourlyProfile,
+  AILoadShifting,
+  AIRecommendation,
+  AIStatus,
+  AIFindingType,
   AnalysisAlert,
   AnalysisResponse,
   CarbonAnalysis,
@@ -56,6 +68,22 @@ function numberValue(value: unknown, field: string): number {
 function nullableNumber(value: unknown, field: string): number | null {
   if (value === null) return null;
   return numberValue(value, field);
+}
+
+function nullableOrMissingNumber(value: unknown, field: string): number | null {
+  if (value === undefined || value === null) return null;
+  return numberValue(value, field);
+}
+
+function nonNegativeNumber(value: unknown, field: string): number {
+  const parsed = numberValue(value, field);
+  if (parsed < 0) throw new ApiProtocolError(`${field} must be non-negative`);
+  return parsed;
+}
+
+function booleanValue(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") throw new ApiProtocolError(`${field} must be a boolean`);
+  return value;
 }
 
 function optionalString(value: unknown, field: string): string | undefined {
@@ -248,6 +276,40 @@ function analysisMode(value: unknown): "business_logic" {
   return value;
 }
 
+function aiAnalysisMode(value: unknown, field: string): AIAnalysisMode {
+  if (value !== "retrospective_batch" && value !== "live_causal") {
+    throw new ApiProtocolError(`${field} has an unsupported value`);
+  }
+  return value;
+}
+
+function nullableAIAnalysisMode(value: unknown): AIAnalysisMode | null {
+  if (value === null) return null;
+  return aiAnalysisMode(value, "ai_analysis_mode");
+}
+
+function aiStatus(value: unknown): AIStatus {
+  const allowed: AIStatus[] = [
+    "not_requested",
+    "complete",
+    "incomplete_coverage",
+    "insufficient_history",
+    "empty",
+    "unavailable_context",
+  ];
+  if (typeof value !== "string" || !allowed.includes(value as AIStatus)) {
+    throw new ApiProtocolError("ai_status has an unsupported value");
+  }
+  return value as AIStatus;
+}
+
+function findingType(value: unknown): AIFindingType {
+  if (value !== "anomaly" && value !== "spike" && value !== "wastage") {
+    throw new ApiProtocolError("finding_type has an unsupported value");
+  }
+  return value;
+}
+
 function incompleteWindowPolicy(value: unknown): "exclude" | "include_partial" {
   if (value !== "exclude" && value !== "include_partial") {
     throw new ApiProtocolError("incomplete_window_policy has an unsupported value");
@@ -344,7 +406,182 @@ function parseAnalysisAlert(value: unknown): AnalysisAlert {
     severity: stringValue(item.severity, "severity"),
     timestamp,
     message: stringValue(item.message, "message"),
-    action: nullableString(item.action, "action"),
+    action: nullableOrMissingString(item.action, "action"),
+  };
+}
+
+function parseAIAlert(value: unknown): AIAlert {
+  const item = record(value, "AI alert");
+  if (item.alert_source !== "ai_engine") {
+    throw new ApiProtocolError("AI alert must have alert_source ai_engine");
+  }
+  const timestamp = stringValue(item.timestamp, "ai_alert.timestamp");
+  if (!isNaiveTimestamp(timestamp)) throw new ApiProtocolError("AI alert timestamps must be naive");
+  return {
+    alert_id: stringValue(item.alert_id, "ai_alert.alert_id"),
+    meter_id: stringValue(item.meter_id, "ai_alert.meter_id"),
+    alert_source: "ai_engine",
+    ai_analysis_mode: aiAnalysisMode(item.ai_analysis_mode, "ai_alert.ai_analysis_mode"),
+    alert_type: stringValue(item.alert_type, "ai_alert.alert_type"),
+    severity: stringValue(item.severity, "ai_alert.severity"),
+    timestamp,
+    message: stringValue(item.message, "ai_alert.message"),
+    action: nullableOrMissingString(item.action, "ai_alert.action"),
+  };
+}
+
+function nullableOrMissingString(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) return null;
+  return stringValue(value, field);
+}
+
+function parseAISummary(value: unknown): AIAnalysisSummary {
+  const item = record(value, "AI analysis summary");
+  return {
+    total_readings: countValue(item.total_readings, "ai.summary.total_readings"),
+    total_energy_kwh: nonNegativeNumber(item.total_energy_kwh, "ai.summary.total_energy_kwh"),
+    total_anomalies: countValue(item.total_anomalies, "ai.summary.total_anomalies"),
+    total_spikes: countValue(item.total_spikes, "ai.summary.total_spikes"),
+    abnormal_spikes: countValue(item.abnormal_spikes, "ai.summary.abnormal_spikes"),
+    normal_peaks: countValue(item.normal_peaks, "ai.summary.normal_peaks"),
+    wastage_events: countValue(item.wastage_events, "ai.summary.wastage_events"),
+    wastage_hours: countValue(item.wastage_hours, "ai.summary.wastage_hours"),
+    potential_wasted_kwh: nonNegativeNumber(item.potential_wasted_kwh, "ai.summary.potential_wasted_kwh"),
+    wastage_percentage: nonNegativeNumber(item.wastage_percentage, "ai.summary.wastage_percentage"),
+    total_alerts: countValue(item.total_alerts, "ai.summary.total_alerts"),
+    total_recommendations: countValue(item.total_recommendations, "ai.summary.total_recommendations"),
+  };
+}
+
+function parseAIHourlyProfile(value: unknown): AIHourlyProfile {
+  const item = record(value, "AI hourly profile");
+  const hour = countValue(item.hour, "ai.hourly_profile.hour");
+  if (hour > 23) throw new ApiProtocolError("ai.hourly_profile.hour must be between zero and twenty-three");
+  const classification = item.classification;
+  if (classification !== "PEAK" && classification !== "LOW" && classification !== "NORMAL") {
+    throw new ApiProtocolError("ai.hourly_profile.classification has an unsupported value");
+  }
+  return {
+    profile_id: stringValue(item.profile_id, "ai.hourly_profile.profile_id"),
+    meter_id: stringValue(item.meter_id, "ai.hourly_profile.meter_id"),
+    hour,
+    average_kwh: nonNegativeNumber(item.average_kwh, "ai.hourly_profile.average_kwh"),
+    median_kwh: nonNegativeNumber(item.median_kwh, "ai.hourly_profile.median_kwh"),
+    observations: countValue(item.observations, "ai.hourly_profile.observations"),
+    classification,
+  };
+}
+
+function parseAIDailyTrend(value: unknown): AIDailyTrend {
+  const item = record(value, "AI daily trend");
+  return {
+    trend_id: stringValue(item.trend_id, "ai.daily_trend.trend_id"),
+    meter_id: stringValue(item.meter_id, "ai.daily_trend.meter_id"),
+    date: stringValue(item.date, "ai.daily_trend.date"),
+    energy_kwh: nonNegativeNumber(item.energy_kwh, "ai.daily_trend.energy_kwh"),
+  };
+}
+
+function parseAIFinding(value: unknown): AIFinding {
+  const item = record(value, "AI finding");
+  const timestamp = stringValue(item.timestamp, "ai_finding.timestamp");
+  if (!isNaiveTimestamp(timestamp)) throw new ApiProtocolError("AI finding timestamps must be naive");
+  return {
+    finding_id: stringValue(item.finding_id, "ai_finding.finding_id"),
+    meter_id: stringValue(item.meter_id, "ai_finding.meter_id"),
+    finding_type: findingType(item.finding_type),
+    timestamp,
+    energy_kwh: nonNegativeNumber(item.energy_kwh, "ai_finding.energy_kwh"),
+  };
+}
+
+function parseAIConsumptionTrend(value: unknown): AIConsumptionTrend {
+  const item = record(value, "AI consumption trend");
+  const timestamp = stringValue(item.timestamp, "ai.consumption_trend.timestamp");
+  if (!isNaiveTimestamp(timestamp)) throw new ApiProtocolError("AI trend timestamps must be naive");
+  return {
+    trend_id: stringValue(item.trend_id, "ai.consumption_trend.trend_id"),
+    meter_id: stringValue(item.meter_id, "ai.consumption_trend.meter_id"),
+    timestamp,
+    energy_kwh: nonNegativeNumber(item.energy_kwh, "ai.consumption_trend.energy_kwh"),
+    occupied: booleanValue(item.occupied, "ai.consumption_trend.occupied"),
+    baseline_kwh: nullableOrMissingNumber(item.baseline_kwh, "ai.consumption_trend.baseline_kwh"),
+    anomaly: booleanValue(item.anomaly, "ai.consumption_trend.anomaly"),
+    spike: booleanValue(item.spike, "ai.consumption_trend.spike"),
+    abnormal_spike: booleanValue(item.abnormal_spike, "ai.consumption_trend.abnormal_spike"),
+    wastage: booleanValue(item.wastage, "ai.consumption_trend.wastage"),
+    findings: arrayValue(item.findings, "ai.consumption_trend.findings", parseAIFinding),
+  };
+}
+
+function parseAIRecommendation(value: unknown): AIRecommendation {
+  const item = record(value, "AI recommendation");
+  return {
+    recommendation_id: stringValue(item.recommendation_id, "ai.recommendation.recommendation_id"),
+    meter_id: stringValue(item.meter_id, "ai.recommendation.meter_id"),
+    category: stringValue(item.category, "ai.recommendation.category"),
+    priority: stringValue(item.priority, "ai.recommendation.priority"),
+    message: stringValue(item.message, "ai.recommendation.message"),
+    potential_savings_kwh: nullableOrMissingNumber(
+      item.potential_savings_kwh,
+      "ai.recommendation.potential_savings_kwh",
+    ),
+    peak_reduction_percentage: nullableOrMissingNumber(
+      item.peak_reduction_percentage,
+      "ai.recommendation.peak_reduction_percentage",
+    ),
+  };
+}
+
+function parseAILoadShifting(value: unknown): AILoadShifting {
+  const item = record(value, "AI load shifting");
+  const fromHour = countValue(item.from_hour, "ai.load_shifting.from_hour");
+  const toHour = countValue(item.to_hour, "ai.load_shifting.to_hour");
+  if (fromHour > 23 || toHour > 23) {
+    throw new ApiProtocolError("AI load-shifting hours must be between zero and twenty-three");
+  }
+  return {
+    scenario_id: stringValue(item.scenario_id, "ai.load_shifting.scenario_id"),
+    meter_id: stringValue(item.meter_id, "ai.load_shifting.meter_id"),
+    from_hour: fromHour,
+    to_hour: toHour,
+    shifted_kwh: nonNegativeNumber(item.shifted_kwh, "ai.load_shifting.shifted_kwh"),
+    original_peak: nonNegativeNumber(item.original_peak, "ai.load_shifting.original_peak"),
+    new_peak: nonNegativeNumber(item.new_peak, "ai.load_shifting.new_peak"),
+    peak_reduction: nonNegativeNumber(item.peak_reduction, "ai.load_shifting.peak_reduction"),
+    reduction_percentage: nonNegativeNumber(item.reduction_percentage, "ai.load_shifting.reduction_percentage"),
+    recommendation: stringValue(item.recommendation, "ai.load_shifting.recommendation"),
+  };
+}
+
+function parseNullableAILoadShifting(value: unknown): AILoadShifting | null {
+  if (value === undefined) throw new ApiProtocolError("ai.load_shifting is required");
+  return value === null ? null : parseAILoadShifting(value);
+}
+
+function parseAIAnalysis(value: unknown): AIAnalysis {
+  const item = record(value, "AI analysis");
+  const analysisInterval = positiveInteger(item.analysis_interval_seconds, "ai.analysis_interval_seconds");
+  if (analysisInterval !== 3600) {
+    throw new ApiProtocolError("AI analysis_interval_seconds must be 3600");
+  }
+  return {
+    result_id: stringValue(item.result_id, "ai.result_id"),
+    meter_id: stringValue(item.meter_id, "ai.meter_id"),
+    ai_analysis_mode: aiAnalysisMode(item.ai_analysis_mode, "ai.ai_analysis_mode"),
+    source_interval_seconds: positiveInteger(item.source_interval_seconds, "ai.source_interval_seconds"),
+    analysis_interval_seconds: analysisInterval,
+    source_reading_count: countValue(item.source_reading_count, "ai.source_reading_count"),
+    complete_window_count: countValue(item.complete_window_count, "ai.complete_window_count"),
+    incomplete_window_count: countValue(item.incomplete_window_count, "ai.incomplete_window_count"),
+    insufficient_history: booleanValue(item.insufficient_history, "ai.insufficient_history"),
+    summary: parseAISummary(item.summary),
+    hourly_profile: arrayValue(item.hourly_profile, "ai.hourly_profile", parseAIHourlyProfile),
+    daily_trends: arrayValue(item.daily_trends, "ai.daily_trends", parseAIDailyTrend),
+    consumption_trends: arrayValue(item.consumption_trends, "ai.consumption_trends", parseAIConsumptionTrend),
+    load_shifting: parseNullableAILoadShifting(item.load_shifting),
+    recommendations: arrayValue(item.recommendations, "ai.recommendations", parseAIRecommendation),
+    alerts: arrayValue(item.alerts, "ai.alerts", parseAIAlert),
   };
 }
 
@@ -374,6 +611,9 @@ function parseMeterAnalysisResult(value: unknown): MeterAnalysisResult {
     cost_status: contextStatus(item.cost_status, "cost_status"),
     carbon: item.carbon === null ? null : parseCarbonAnalysis(item.carbon),
     carbon_status: contextStatus(item.carbon_status, "carbon_status"),
+    ai_status: aiStatus(item.ai_status),
+    ai_status_reason: nullableString(item.ai_status_reason, "ai_status_reason"),
+    ai_analysis: item.ai_analysis === null ? null : parseAIAnalysis(item.ai_analysis),
     alerts,
   };
 }
@@ -390,6 +630,7 @@ export function parseAnalysisResponse(value: unknown): AnalysisResponse {
   return {
     analysis_id: stringValue(item.analysis_id, "analysis_id"),
     analysis_mode: analysisMode(item.analysis_mode),
+    ai_analysis_mode: nullableAIAnalysisMode(item.ai_analysis_mode),
     analysis_status: rootAnalysisStatus(item.analysis_status),
     meter_ids: meterIds,
     start,

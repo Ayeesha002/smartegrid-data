@@ -16,11 +16,15 @@ interfaces:
 - paginated `GET /api/v1/readings`
 - `GET /api/v1/summary`
 - `POST /api/v1/analysis` with `analysis_mode: "business_logic"`
+- `POST /api/v1/analysis` with optional `ai_analysis_mode: "retrospective_batch"`
+  or `"live_causal"`; AI requests use a 3600-second analysis interval
 - `WS /ws/live` with the existing `telemetry.updated` version `1.0` envelope
 
-The dashboard does not call undocumented alert, recommendation, report, or AI
-endpoints. AI results and report downloads remain unavailable in backend mode.
-CSV/demo mode retains its existing browser-local demonstrations.
+The dashboard does not call separate alert, recommendation, report, or AI
+endpoints. AI results and read-only AI alerts/recommendations are nested in the
+documented analysis response. Report downloads, durable report jobs, and
+notification delivery remain unavailable in backend mode. CSV/demo mode retains
+its existing browser-local demonstrations.
 
 ## Data flow and ownership
 
@@ -35,12 +39,15 @@ runtime validation -> latest-by-meter state
 REST summary -------------------------------> authoritative aggregate metrics
 POST /analysis -----------------------------> typed Business Logic presentation
                                                 -> read-only threshold alerts
+POST /analysis + AI mode ------------------> hourly AI findings and alerts
+                                                -> retrospective recommendations
 ```
 
 The frontend owns transport validation, deduplication, ordering, bounded chart
 retention, and presentation state. The backend remains authoritative for
 persisted history, summaries, costs, emissions, alerts, recommendations, AI
-results, and reports.
+results, and reports. The frontend only selects a bounded period and presents
+returned values.
 
 Latest readings are retained independently from chart history. A bounded chart
 history must never be used to replace a server-side full-period summary.
@@ -83,6 +90,13 @@ The default chart horizon is 24 hours and can be changed with
 `VITE_HISTORY_HORIZON_HOURS`. Retention is timestamp-based, independently for
 each meter. Missing observations are not filled with synthetic readings or
 zeroes.
+
+AI analysis is explicitly on demand. The dashboard offers 24-, 72-, and
+168-hour historical periods; `VITE_AI_ANALYSIS_HORIZON_HOURS` sets the default
+period (168 hours by default). The frontend caps this selector at 168 hours so
+the maximum supported 900-second source frequency across 10 meters remains
+within the backend's 10,000-reading request limit. AI requests use a separate
+cancellable coordinator and are never triggered for each WebSocket event.
 
 The frontend never infers backend measurement duration from timestamp spacing.
 Missing or mixed interval metadata produces unknown physical coverage. Gaps,
@@ -178,18 +192,50 @@ uses `analysis_status`, source/analyzed counts, interval lists, coverage
 seconds/ratios, window counts, and the selected aggregation interval to label
 results. `cost` and `carbon` are displayed only when non-null and their status
 is `available`. Threshold alerts are read-only and preserve their stable IDs;
-they are not AI anomalies.
+they are not AI anomalies. The root `ai_analysis_mode` is null when AI was not
+requested; AI requests use `retrospective_batch` or `live_causal` and require
+`aggregation_interval_seconds: 3600`.
 
 Analytical result responses should include their meter grouping and selected
 aggregation interval. A multi-meter aggregate must not be interpreted as each
 meter's individual average or peak.
 
+### AI analysis fields
+
+When requested, each meter result exposes `ai_status`, an optional
+`ai_status_reason`, and `ai_analysis`. The frontend preserves these states:
+
+- `complete`: complete hourly inputs were evaluated;
+- `incomplete_coverage`: returned AI values cover only complete hourly inputs;
+- `insufficient_history`: no reliable baseline was available, so observations
+  are not presented as normal;
+- `empty`: no matching input exists; and
+- `unavailable_context`: the backend could not map the selected telemetry.
+
+AI output is explicitly hourly (`analysis_interval_seconds: 3600`) while
+`source_interval_seconds` remains the persisted 900- or 3600-second measurement
+interval. Retrospective batch output may include hourly profiles, wastage,
+load-shifting scenarios, recommendations, findings, and AI alerts. Live causal
+output is limited to chronological anomaly/spike results and does not expose
+retrospective recommendations or load-shifting scenarios.
+
+Findings carry `finding_id`, `finding_type`, meter, timestamp, and observed
+hourly energy. AI alerts carry `alert_id`, `alert_source: "ai_engine"`, mode,
+severity, timestamp, and message. Business Logic threshold alerts remain in
+the separate `alerts` array with `alert_source:
+"business_logic_threshold"`; their counts are never combined with AI counts.
+
+Recommendations display only backend-provided messages and optional
+`potential_savings_kwh` or `peak_reduction_percentage` values. The browser does
+not calculate savings, costs, emissions, anomaly counts, or recommendations.
+
 ## Alerts, anomalies, and recommendations
 
 Threshold alerts are deterministic Business Logic events. AI/statistical
-anomalies are analytical results. They must have separate types, identifiers,
-counts, filters, and evidence. The frontend must not combine their counts or
-label one as the other.
+anomalies and AI alerts are analytical results. They have separate types,
+identifiers, counts, filters, and evidence. The frontend must not combine their
+counts or label one as the other. Alert lifecycle actions, notifications, and
+acknowledgement are not implemented because no backend contract provides them.
 
 Recommendations must carry the context used to calculate them. In particular,
 cost or savings values require an explicit tariff/currency context, and
@@ -224,8 +270,7 @@ document:
    calculated;
 3. carbon-factor semantics, source/version, units, and grid import/export
    treatment;
-4. AI-anomaly, AI-alert, and recommendation schemas;
-5. report request/download behavior and whether generation is synchronous;
-6. analysis progress and insufficient-evidence semantics; and
-7. complete-history query semantics when the requested period exceeds the
+4. report request/download behavior and whether generation is synchronous;
+5. authentication and authorization behavior; and
+6. complete-history query semantics when the requested period exceeds the
     bounded visualization horizon.

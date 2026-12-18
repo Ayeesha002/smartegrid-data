@@ -11,6 +11,7 @@ import {
   WS_URL,
 } from "../api/client";
 import type {
+  AIAnalysisMode,
   AnalysisRequest,
   AnalysisResponse,
   EnergySummary,
@@ -49,6 +50,10 @@ const HISTORY_HORIZON_HOURS = parseHistoryHorizonHours(import.meta.env.VITE_HIST
 const HISTORY_HORIZON_MS = HISTORY_HORIZON_HOURS * 60 * 60 * 1000 || DEFAULT_HISTORY_HORIZON_MS;
 const ANALYSIS_REFRESH_MS = parsePositiveInteger(import.meta.env.VITE_ANALYSIS_REFRESH_MS, 5_000);
 const ANALYSIS_INTERVAL_SECONDS = parsePositiveInteger(import.meta.env.VITE_ANALYSIS_INTERVAL_SECONDS, 900);
+const AI_ANALYSIS_DEFAULT_HORIZON_HOURS = Math.min(
+  parsePositiveInteger(import.meta.env.VITE_AI_ANALYSIS_HORIZON_HOURS, 168),
+  168,
+);
 const ANALYSIS_INCOMPLETE_POLICY = import.meta.env.VITE_ANALYSIS_INCOMPLETE_WINDOW_POLICY === "include_partial"
   ? "include_partial"
   : "exclude";
@@ -66,8 +71,11 @@ export interface LiveReadingsState {
   meters: Meter[];
   summary?: EnergySummary;
   analysis: AnalyticsViewState<AnalysisResponse>;
+  aiAnalysis: AnalyticsViewState<AnalysisResponse>;
   historyCoverage: Record<string, PhysicalCoverage>;
   refreshAnalysis: () => void;
+  requestAIAnalysis: (mode: AIAnalysisMode, horizonHours: number) => void;
+  aiAnalysisDefaultHorizonHours: number;
   health?: HealthResponse;
   status: SourceStatus;
   error?: string;
@@ -128,6 +136,10 @@ export function useLiveReadings(): LiveReadingsState {
     status: "empty",
     detail: "Waiting for synchronized telemetry.",
   });
+  const [aiAnalysis, setAIAnalysis] = useState<AnalyticsViewState<AnalysisResponse>>({
+    status: "empty",
+    detail: "AI analysis has not been requested.",
+  });
   const [health, setHealth] = useState<HealthResponse>();
   const [status, setStatus] = useState<SourceStatus>("starting");
   const [error, setError] = useState<string>();
@@ -139,24 +151,29 @@ export function useLiveReadings(): LiveReadingsState {
   const syncContextRef = useRef<SyncContext>();
   const summaryCoordinatorRef = useRef<SummaryRefreshCoordinator>();
   const analysisCoordinatorRef = useRef<BusinessAnalysisCoordinator>();
+  const aiAnalysisCoordinatorRef = useRef<BusinessAnalysisCoordinator>();
   const latestByMeterRef = useRef<LatestByMeter>({});
   const metersRef = useRef<Meter[]>([]);
   const analysisInitializedRef = useRef(false);
   const recoveryBaselineRef = useRef<ObservedRange>();
   const recoveryFallbackRef = useRef(false);
 
-  const buildAnalysisRequest = (): AnalysisRequest | undefined => {
+  const buildAnalysisRequest = (
+    horizonMs = HISTORY_HORIZON_MS,
+    aiMode?: AIAnalysisMode,
+  ): AnalysisRequest | undefined => {
     const latest = Object.values(latestByMeterRef.current);
     const expectedMeterIds = metersRef.current.map(meter => meter.meter_id);
-    const window = commonAnalysisWindow(latest, expectedMeterIds, HISTORY_HORIZON_MS);
+    const window = commonAnalysisWindow(latest, expectedMeterIds, horizonMs);
     if (!window) return undefined;
     return {
       meter_ids: window.meterIds,
       start: window.start,
       end: window.end,
-      aggregation_interval_seconds: ANALYSIS_INTERVAL_SECONDS,
+      aggregation_interval_seconds: aiMode ? 3600 : ANALYSIS_INTERVAL_SECONDS,
       incomplete_window_policy: ANALYSIS_INCOMPLETE_POLICY,
       analysis_mode: "business_logic",
+      ai_analysis_mode: aiMode ?? undefined,
     };
   };
 
@@ -168,6 +185,24 @@ export function useLiveReadings(): LiveReadingsState {
   };
 
   const refreshAnalysis = (): void => queueAnalysis(true);
+
+  const requestAIAnalysis = (mode: AIAnalysisMode, horizonHours: number): void => {
+    if (MODE !== "backend") return;
+    if (!Number.isFinite(horizonHours) || horizonHours <= 0 || horizonHours > 168) {
+      setAIAnalysis({
+        status: "error",
+        detail: "AI analysis periods must be between 1 and 168 hours.",
+      });
+      return;
+    }
+    const request = buildAnalysisRequest(horizonHours * 60 * 60 * 1000, mode);
+    if (!request) {
+      setAIAnalysis({ status: "empty", detail: "Waiting for synchronized telemetry." });
+      return;
+    }
+    aiAnalysisCoordinatorRef.current?.queue(request);
+    void aiAnalysisCoordinatorRef.current?.refreshNow();
+  };
 
   const applyReadings = (readings: Reading[], source: "stream" | "rest" = "stream") => {
     if (!mountedRef.current || readings.length === 0) return;
@@ -190,10 +225,13 @@ export function useLiveReadings(): LiveReadingsState {
 
   const clearBackendState = () => {
     summaryCoordinatorRef.current?.reset();
+    analysisCoordinatorRef.current?.reset();
+    aiAnalysisCoordinatorRef.current?.reset();
     setLatestByMeter({});
     setHistory({});
     setSummary(undefined);
     setAnalysis({ status: "empty", detail: "Waiting for synchronized telemetry." });
+    setAIAnalysis({ status: "empty", detail: "AI analysis has not been requested." });
   };
 
   const syncFromRest = async (recovery = false) => {
@@ -316,6 +354,23 @@ export function useLiveReadings(): LiveReadingsState {
       );
       analysisCoordinatorRef.current = coordinator;
       coordinator.start();
+      const aiCoordinator = new BusinessAnalysisCoordinator(
+        (request, signal) => fetchBusinessAnalysis(request, signal),
+        {
+          onStart: () => {
+            if (!cancelled) setAIAnalysis({ status: "loading" });
+          },
+          onResult: response => {
+            if (!cancelled) setAIAnalysis({ status: "available", data: response });
+          },
+          onError: analysisError => {
+            if (!cancelled && !isRequestCancelled(analysisError)) {
+              setAIAnalysis({ status: "error", detail: errorMessage(analysisError) });
+            }
+          },
+        },
+      );
+      aiAnalysisCoordinatorRef.current = aiCoordinator;
     }
     const callbacks = {
       onReadings: (readings: Reading[]) => applyReadings(readings, "stream"),
@@ -377,6 +432,8 @@ export function useLiveReadings(): LiveReadingsState {
       summaryCoordinatorRef.current = undefined;
       analysisCoordinatorRef.current?.stop();
       analysisCoordinatorRef.current = undefined;
+      aiAnalysisCoordinatorRef.current?.stop();
+      aiAnalysisCoordinatorRef.current = undefined;
       analysisInitializedRef.current = false;
       recoveryBaselineRef.current = undefined;
       recoveryFallbackRef.current = false;
@@ -434,8 +491,11 @@ export function useLiveReadings(): LiveReadingsState {
     meters,
     summary,
     analysis,
+    aiAnalysis,
     historyCoverage,
     refreshAnalysis,
+    requestAIAnalysis,
+    aiAnalysisDefaultHorizonHours: AI_ANALYSIS_DEFAULT_HORIZON_HOURS,
     health,
     status,
     error,

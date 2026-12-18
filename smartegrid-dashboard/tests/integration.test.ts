@@ -4,6 +4,7 @@ import { collectBoundedPages } from "../src/api/pagination";
 import { analyticsStateLabel } from "../src/analytics/presentation";
 import { BusinessAnalysisCoordinator } from "../src/analytics/coordinator";
 import { commonAnalysisWindow } from "../src/analytics/range";
+import { aiAlerts, aiFindings, aiLoadShifting, aiRecommendations } from "../src/analytics/ai";
 import { dataSourceMode } from "../src/stream/mode";
 import { parseTelemetryMessage } from "../src/stream/protocol";
 import { reconnectDelay } from "../src/stream/reconnect";
@@ -192,6 +193,7 @@ assert(analyticsStateLabel({ status: "available", data: { value: 1 } }) === "Ava
 const analysisPayload = {
   analysis_id: "analysis-1",
   analysis_mode: "business_logic",
+  ai_analysis_mode: null,
   analysis_status: "partial",
   meter_ids: ["M001", "M002"],
   start: "2026-01-01T00:00:00.000000",
@@ -228,6 +230,9 @@ const analysisPayload = {
     cost_status: "unavailable_context",
     carbon: null,
     carbon_status: "unavailable_context",
+    ai_status: "not_requested",
+    ai_status_reason: null,
+    ai_analysis: null,
     alerts: [{
       alert_id: "alert-1",
       meter_id: "M001",
@@ -245,6 +250,7 @@ assert(parsedAnalysis.aggregation_interval_seconds === 3600, "analysis interval 
 assert(parsedAnalysis.results[0].energy.grid_export_kwh === 0.05, "grid export should remain distinct from consumption");
 assert(parsedAnalysis.results[0].cost === null && parsedAnalysis.results[0].cost_status === "unavailable_context", "missing cost context must remain unavailable");
 assert(parsedAnalysis.results[0].alerts[0].alert_id === "alert-1", "threshold alert identity should be preserved");
+assert(parsedAnalysis.ai_analysis_mode === null && parsedAnalysis.results[0].ai_status === "not_requested", "Business Logic-only responses should preserve the explicit no-AI state");
 const requestBody = analysisRequestBody({
   meter_ids: ["M001"],
   start: "2026-01-01T00:00:00.123456",
@@ -253,6 +259,23 @@ const requestBody = analysisRequestBody({
   incomplete_window_policy: "include_partial",
 });
 assert(requestBody.analysis_mode === "business_logic", "analysis requests should default to the implemented mode");
+const retrospectiveRequest = analysisRequestBody({
+  ...requestBody,
+  aggregation_interval_seconds: 3600,
+  ai_analysis_mode: "retrospective_batch",
+});
+assert(
+  retrospectiveRequest.ai_analysis_mode === "retrospective_batch"
+  && retrospectiveRequest.aggregation_interval_seconds === 3600,
+  "retrospective AI requests should carry the documented mode and hourly interval",
+);
+let nonHourlyAIRejected = false;
+try {
+  analysisRequestBody({ ...requestBody, ai_analysis_mode: "live_causal" });
+} catch {
+  nonHourlyAIRejected = true;
+}
+assert(nonHourlyAIRejected, "AI requests must reject non-hourly aggregation intervals");
 let awareAnalysisRejected = false;
 try {
   validateAnalysisRequest({ ...requestBody, start: "2026-01-01T00:00:00Z" });
@@ -260,6 +283,145 @@ try {
   awareAnalysisRejected = true;
 }
 assert(awareAnalysisRejected, "analysis requests must reject timezone-aware historical timestamps");
+
+const aiPayload = {
+  ...analysisPayload,
+  analysis_id: "analysis-ai",
+  ai_analysis_mode: "retrospective_batch",
+  results: [{
+    ...analysisPayload.results[0],
+    ai_status: "incomplete_coverage",
+    ai_analysis: {
+      result_id: "ai-result-1",
+      meter_id: "M001",
+      ai_analysis_mode: "retrospective_batch",
+      source_interval_seconds: 900,
+      analysis_interval_seconds: 3600,
+      source_reading_count: 4,
+      complete_window_count: 1,
+      incomplete_window_count: 0,
+      insufficient_history: false,
+      summary: {
+        total_readings: 1,
+        total_energy_kwh: 1,
+        total_anomalies: 1,
+        total_spikes: 1,
+        abnormal_spikes: 1,
+        normal_peaks: 0,
+        wastage_events: 1,
+        wastage_hours: 1,
+        potential_wasted_kwh: 0.2,
+        wastage_percentage: 20,
+        total_alerts: 1,
+        total_recommendations: 1,
+      },
+      hourly_profile: [{
+        profile_id: "profile-1",
+        meter_id: "M001",
+        hour: 8,
+        average_kwh: 1,
+        median_kwh: 1,
+        observations: 3,
+        classification: "PEAK",
+      }],
+      daily_trends: [{
+        trend_id: "daily-1",
+        meter_id: "M001",
+        date: "2026-01-01",
+        energy_kwh: 1,
+      }],
+      consumption_trends: [{
+        trend_id: "trend-1",
+        meter_id: "M001",
+        timestamp: "2026-01-01T00:00:00.000000",
+        energy_kwh: 1,
+        occupied: true,
+        baseline_kwh: null,
+        anomaly: true,
+        spike: true,
+        abnormal_spike: true,
+        wastage: true,
+        findings: [{
+          finding_id: "finding-1",
+          meter_id: "M001",
+          finding_type: "anomaly",
+          timestamp: "2026-01-01T00:00:00.000000",
+          energy_kwh: 1,
+        }, {
+          finding_id: "finding-2",
+          meter_id: "M001",
+          finding_type: "spike",
+          timestamp: "2026-01-01T00:00:00.000000",
+          energy_kwh: 1,
+        }],
+      }],
+      load_shifting: {
+        scenario_id: "scenario-1",
+        meter_id: "M001",
+        from_hour: 18,
+        to_hour: 22,
+        shifted_kwh: 2,
+        original_peak: 5,
+        new_peak: 3,
+        peak_reduction: 2,
+        reduction_percentage: 40,
+        recommendation: "Shift flexible load to 22:00.",
+      },
+      recommendations: [{
+        recommendation_id: "recommendation-1",
+        meter_id: "M001",
+        category: "Load shifting",
+        priority: "HIGH",
+        message: "Shift flexible load away from the peak hour.",
+        potential_savings_kwh: 2,
+        peak_reduction_percentage: 40,
+      }],
+      alerts: [{
+        alert_id: "ai-alert-1",
+        meter_id: "M001",
+        alert_source: "ai_engine",
+        ai_analysis_mode: "retrospective_batch",
+        alert_type: "ai_unusual_consumption",
+        severity: "high",
+        timestamp: "2026-01-01T00:00:00.000000",
+        message: "Unusual consumption detected.",
+        action: null,
+      }],
+    },
+  }],
+};
+const parsedAI = parseAnalysisResponse(aiPayload);
+assert(parsedAI.ai_analysis_mode === "retrospective_batch", "retrospective AI response mode should be preserved");
+assert(parsedAI.results[0].ai_analysis?.analysis_interval_seconds === 3600, "AI responses must remain explicitly hourly");
+assert(parsedAI.results[0].ai_analysis?.summary.total_anomalies === 1, "AI anomaly counts should be parsed without combining threshold alerts");
+assert(parsedAI.results[0].ai_analysis?.recommendations[0].potential_savings_kwh === 2, "backend recommendation savings should preserve documented kWh units");
+assert(parsedAI.results[0].ai_analysis?.load_shifting?.scenario_id === "scenario-1", "load-shifting identity should be preserved");
+assert(parsedAI.results[0].ai_analysis?.alerts[0].alert_source === "ai_engine", "AI alerts should remain distinct from threshold alerts");
+assert(aiAlerts(parsedAI).length === 1 && aiFindings(parsedAI).length === 2, "AI alerts and findings should be independently deduplicated by stable identity");
+assert(aiRecommendations(parsedAI).length === 1 && aiLoadShifting(parsedAI).length === 1, "AI recommendations and scenarios should be collected without browser recalculation");
+
+const causalPayload = {
+  ...aiPayload,
+  analysis_id: "analysis-causal",
+  ai_analysis_mode: "live_causal",
+  results: [{
+    ...aiPayload.results[0],
+    ai_status: "complete",
+    ai_analysis: {
+      ...aiPayload.results[0].ai_analysis,
+      ai_analysis_mode: "live_causal",
+      load_shifting: null,
+      recommendations: [],
+      alerts: [{
+        ...aiPayload.results[0].ai_analysis.alerts[0],
+        ai_analysis_mode: "live_causal",
+      }],
+    },
+  }],
+};
+const parsedCausal = parseAnalysisResponse(causalPayload);
+assert(parsedCausal.ai_analysis_mode === "live_causal", "causal AI response mode should be compatible with the shared response contract");
+assert(parsedCausal.results[0].ai_analysis?.recommendations.length === 0 && parsedCausal.results[0].ai_analysis?.load_shifting === null, "causal AI responses must not expose retrospective recommendations");
 
 const commonWindow = commonAnalysisWindow(
   [

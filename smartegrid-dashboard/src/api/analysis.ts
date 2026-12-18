@@ -1,4 +1,4 @@
-import type { AnalysisRequest } from "../types";
+import type { AnalysisRequest, AIAnalysisMode } from "../types";
 import { compareTimestamps, isNaiveTimestamp } from "../utils/time";
 
 export function validateAnalysisRequest(request: AnalysisRequest): void {
@@ -24,6 +24,18 @@ export function validateAnalysisRequest(request: AnalysisRequest): void {
   if (request.analysis_mode !== undefined && request.analysis_mode !== "business_logic") {
     throw new Error("Business Logic analysis mode is unsupported");
   }
+  if (
+    request.ai_analysis_mode !== undefined
+    && request.ai_analysis_mode !== null
+    && request.ai_analysis_mode !== "retrospective_batch"
+    && request.ai_analysis_mode !== "live_causal"
+  ) {
+    throw new Error("AI analysis mode is unsupported");
+  }
+  if (request.ai_analysis_mode !== undefined && request.ai_analysis_mode !== null
+    && request.aggregation_interval_seconds !== 3600) {
+    throw new Error("AI analysis requires a 3600-second aggregation interval");
+  }
 }
 
 export function analysisRequestBody(request: AnalysisRequest): AnalysisRequest {
@@ -32,4 +44,8 @@ export function analysisRequestBody(request: AnalysisRequest): AnalysisRequest {
     ...request,
     analysis_mode: request.analysis_mode ?? "business_logic",
   };
+}
+
+export function isAIAnalysisMode(value: string): value is AIAnalysisMode {
+  return value === "retrospective_batch" || value === "live_causal";
 }

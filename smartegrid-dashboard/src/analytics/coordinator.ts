@@ -100,6 +100,14 @@ export class BusinessAnalysisCoordinator {
     }
   }
 
+  reset(): void {
+    if (this.stopped) return;
+    this.generation += 1;
+    this.active?.controller.abort();
+    this.active = undefined;
+    this.pending = undefined;
+  }
+
   stop(): void {
     this.stopped = true;
     this.generation += 1;
