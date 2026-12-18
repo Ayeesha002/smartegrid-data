@@ -1,5 +1,6 @@
 import { parseAnalysisResponse, parseBackendReading, parseReading, parseReadingsResponse } from "../src/api/validation";
 import { analysisRequestBody, validateAnalysisRequest } from "../src/api/analysis";
+import { reportFilename, reportRequestBody } from "../src/api/reports";
 import { collectBoundedPages } from "../src/api/pagination";
 import { analysisModeLabel, analyticsStateLabel, humanizeLabel } from "../src/analytics/presentation";
 import { filterAlerts, filterRecommendations } from "../src/analytics/filters";
@@ -277,6 +278,31 @@ try {
   nonHourlyAIRejected = true;
 }
 assert(nonHourlyAIRejected, "AI requests must reject non-hourly aggregation intervals");
+const reportBody = reportRequestBody({
+  meter_ids: ["M001"],
+  start: "2026-01-01T00:00:00",
+  end: "2026-01-02T00:00:00",
+  format: "pdf",
+});
+assert(
+  reportBody.meter_ids[0] === "M001"
+  && reportBody.start === "2026-01-01T00:00:00"
+  && reportBody.end === "2026-01-02T00:00:00"
+  && reportBody.format === "pdf",
+  "report requests should preserve the documented naive half-open payload",
+);
+assert(
+  reportFilename('attachment; filename="smartegrid-report_20260101.pdf"', "fallback.pdf") === "smartegrid-report_20260101.pdf"
+  && reportFilename("attachment; filename*=UTF-8''smartegrid%20report.csv", "fallback.csv") === "smartegrid report.csv",
+  "report downloads should prefer the server-provided attachment filename",
+);
+let oversizedReportRejected = false;
+try {
+  reportRequestBody({ ...reportBody, meter_ids: Array.from({ length: 11 }, (_, index) => `M${String(index + 1).padStart(3, "0")}`) });
+} catch {
+  oversizedReportRejected = true;
+}
+assert(oversizedReportRejected, "report requests should enforce the ten-meter backend limit before download");
 let awareAnalysisRejected = false;
 try {
   validateAnalysisRequest({ ...requestBody, start: "2026-01-01T00:00:00Z" });

@@ -19,6 +19,7 @@ import type {
   ReadingsResponse,
 } from "../types";
 import { apiTimestamp } from "../utils/time";
+import { reportFilename, reportRequestBody, type ReportFormat, type ReportRequest } from "./reports";
 import { analysisRequestBody, validateAnalysisRequest } from "./analysis";
 import {
   collectBoundedPages,
@@ -32,6 +33,8 @@ export {
 } from "./pagination";
 export type { HistoricalPaginationOptions } from "./pagination";
 export { validateAnalysisRequest } from "./analysis";
+export { reportFilename, reportRequestBody } from "./reports";
+export type { ReportFormat, ReportRequest } from "./reports";
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api/v1"
@@ -206,5 +209,38 @@ export async function fetchBusinessAnalysis(
     signal,
     { method: "POST", body: analysisRequestBody(request) },
   );
+}
+
+export interface ReportDownload {
+  blob: Blob;
+  filename: string;
+  contentType: string;
+}
+
+export async function fetchReport(
+  request: ReportRequest,
+  signal?: AbortSignal,
+): Promise<ReportDownload> {
+  const body = reportRequestBody(request);
+  const response = await fetch(`${API_BASE_URL}/reports`, {
+    method: "POST",
+    headers: {
+      Accept: body.format === "pdf" ? "application/pdf" : "text/csv",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let detail: unknown = text;
+    try { detail = text ? JSON.parse(text) : undefined; } catch { /* preserve text */ }
+    throw new ApiError(`SmartEGrid report request failed: ${response.status}`, response.status, detail);
+  }
+  return {
+    blob: await response.blob(),
+    filename: reportFilename(response.headers.get("Content-Disposition"), `smartegrid-report.${body.format}`),
+    contentType: response.headers.get("Content-Type") ?? "application/octet-stream",
+  };
 }
 

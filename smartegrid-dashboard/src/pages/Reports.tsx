@@ -4,8 +4,15 @@ import type { Reading } from "../types";
 import { loadHistory } from "../ux/history";
 import { price, type Settings } from "../ux/settings";
 import { HEAD, cells, dailyRows, downloadCsv, downloadPdf, totals } from "../ux/reports";
+import type { LiveReadingsState } from "../stream/useLiveReadings";
+import { BackendReports } from "./BackendReports";
 
-export function Reports({ settings }: { settings: Settings }) {
+export function Reports({ settings, live }: { settings: Settings; live?: LiveReadingsState }) {
+  if (live?.mode === "backend") return <BackendReports live={live} />;
+  return <CsvReports settings={settings} />;
+}
+
+function CsvReports({ settings }: { settings: Settings }) {
   const [history, setHistory] = useState<Reading[]>();
   const [meter, setMeter] = useState("all");
   const [from, setFrom] = useState("");

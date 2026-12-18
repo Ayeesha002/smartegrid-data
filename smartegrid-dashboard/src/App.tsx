@@ -7,7 +7,6 @@ import { Reports } from "./pages/Reports";
 import { Recommendations } from "./pages/Recommendations";
 import { BackendRecommendations } from "./pages/BackendRecommendations";
 import { BackendSettings } from "./pages/BackendSettings";
-import { AnalyticsStatePanel } from "./components/AnalyticsStatePanel";
 import { BackendAlerts } from "./pages/BackendAlerts";
 import { addBatch, type Alert, type AlertState } from "./ux/alerts";
 import { DEFAULTS, price, type Settings as AppSettings } from "./ux/settings";
@@ -51,7 +50,7 @@ export default function App() {
   const unread = live.mode === "csv" ? alerts.filter(a => a.state === "unread").length : 0;
   const setState = (ids: string[], state: AlertState) => setAlerts(list => list.map(a => (ids.includes(a.id) ? { ...a, state } : a)));
 
-  const visiblePages = (Object.keys(PAGES) as Page[]).filter(p => live.mode === "csv" || p !== "reports");
+  const visiblePages = Object.keys(PAGES) as Page[];
   const apiStatus = live.health ? `Connected · v${live.health.version}` : "Checking";
   const telemetryStatus = live.latestTimestamp
     ? `Last source observation ${live.latestTimestamp.slice(0, 19)}`
@@ -87,13 +86,7 @@ export default function App() {
           defaultHorizonHours={live.historyHorizonHours}
           requestAIAnalysis={live.requestAIAnalysis}
         />)}
-      {page === "reports" && (live.mode === "csv"
-        ? <Reports settings={settings} />
-        : <AnalyticsStatePanel title="Reports" state={{
-          status: "unavailable",
-          reason: "backend-contract-pending",
-          detail: "The current backend contract provides telemetry and summaries, but does not yet document report generation or download fields.",
-        }} />)}
+      {page === "reports" && <Reports settings={settings} live={live} />}
       {page === "recommendations" && (live.mode === "csv"
         ? <Recommendations settings={settings} />
         : <BackendRecommendations live={live} />)}
