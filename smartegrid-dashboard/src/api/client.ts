@@ -1,5 +1,6 @@
 import {
   parseEnergySummary,
+  parseAnalysisResponse,
   parseHealthResponse,
   parseLatestReadingsResponse,
   parseMeter,
@@ -8,6 +9,8 @@ import {
 } from "./validation";
 import type {
   EnergySummary,
+  AnalysisRequest,
+  AnalysisResponse,
   HealthResponse,
   LatestReadingsResponse,
   Meter,
@@ -16,6 +19,7 @@ import type {
   ReadingsResponse,
 } from "../types";
 import { apiTimestamp } from "../utils/time";
+import { analysisRequestBody, validateAnalysisRequest } from "./analysis";
 import {
   collectBoundedPages,
   type HistoricalPaginationOptions,
@@ -27,6 +31,7 @@ export {
   DEFAULT_HISTORICAL_PAGE_SIZE,
 } from "./pagination";
 export type { HistoricalPaginationOptions } from "./pagination";
+export { validateAnalysisRequest } from "./analysis";
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api/v1"
@@ -60,9 +65,24 @@ export function isRequestCancelled(error: unknown): boolean {
   return isAbortError(error);
 }
 
-async function requestJson<T>(url: string, parser: Parser<T>, signal?: AbortSignal): Promise<T> {
+interface RequestOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+}
+
+async function requestJson<T>(
+  url: string,
+  parser: Parser<T>,
+  signal?: AbortSignal,
+  options: RequestOptions = {},
+): Promise<T> {
   const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+    method: options.method ?? "GET",
+    headers: {
+      Accept: "application/json",
+      ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
     signal,
   });
 
@@ -172,6 +192,19 @@ export async function fetchEnergySummary(
     `${API_BASE_URL}/summary?${params.toString()}`,
     parseEnergySummary,
     signal,
+  );
+}
+
+export async function fetchBusinessAnalysis(
+  request: AnalysisRequest,
+  signal?: AbortSignal,
+): Promise<AnalysisResponse> {
+  validateAnalysisRequest(request);
+  return requestJson(
+    `${API_BASE_URL}/analysis`,
+    parseAnalysisResponse,
+    signal,
+    { method: "POST", body: analysisRequestBody(request) },
   );
 }
 

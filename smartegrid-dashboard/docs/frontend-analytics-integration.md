@@ -1,8 +1,8 @@
 # SmartEGrid frontend analytics integration requirements
 
-This document describes the frontend boundary for future analytical APIs. It
-does not define new backend endpoints and does not authorize the dashboard to
-calculate Business Logic or AI results in the browser.
+This document records the frontend boundary for the published backend
+contracts. It does not define backend endpoints and does not authorize the
+dashboard to calculate Business Logic or AI results in the browser.
 
 ## Current implementation boundary
 
@@ -15,10 +15,11 @@ interfaces:
 - `GET /api/v1/meters/latest`
 - paginated `GET /api/v1/readings`
 - `GET /api/v1/summary`
+- `POST /api/v1/analysis` with `analysis_mode: "business_logic"`
 - `WS /ws/live` with the existing `telemetry.updated` version `1.0` envelope
 
 The dashboard does not call undocumented alert, recommendation, report, or AI
-endpoints. In backend mode those screens show an explicit unavailable state.
+endpoints. AI results and report downloads remain unavailable in backend mode.
 CSV/demo mode retains its existing browser-local demonstrations.
 
 ## Data flow and ownership
@@ -32,7 +33,8 @@ runtime validation -> latest-by-meter state
                     -> charts and nullable telemetry metrics
 
 REST summary -------------------------------> authoritative aggregate metrics
-future analytical APIs ---------------------> typed presentation adapters
+POST /analysis -----------------------------> typed Business Logic presentation
+                                                -> read-only threshold alerts
 ```
 
 The frontend owns transport validation, deduplication, ordering, bounded chart
@@ -55,20 +57,21 @@ documented payload provides them:
 - `tariff_rate_eur_per_kwh`
 - battery charge, discharge, and state-of-charge quantities
 - grid import and export quantities
-- `measurement_interval_seconds`
+- `interval_seconds` — additive backend observation-duration metadata
 
-Optional fields are not assumed to be present in the current REST or WebSocket
-payloads. Missing fields remain `undefined`/`null`; the frontend does not
-replace unavailable analytical values with zero.
+The backend REST and WebSocket contracts require positive integer
+`interval_seconds`. CSV rows and legacy fixtures may omit it; those values keep
+unknown physical coverage rather than receiving an inferred duration. Missing
+analytical fields remain `undefined`/`null`; the frontend does not replace
+unavailable values with zero.
 
 ## Interval semantics
 
 These are separate concepts:
 
 1. **Measurement interval** — the source observation coverage, such as 900 or
-   3600 seconds. It is currently not exposed by the backend ProcessedReading
-   contract. The frontend can use explicit `measurement_interval_seconds` when
-   it is later documented and supports both 900 and 3600 seconds.
+   3600 seconds, exposed as `interval_seconds`. It is independent of the
+   simulator publishing cadence and analytical aggregation interval.
 2. **Publishing cadence** — how often a simulator or WebSocket sends messages.
    It does not change the timestamp or physical coverage of a reading. CSV
    replay speed is only a publishing control.
@@ -81,11 +84,10 @@ The default chart horizon is 24 hours and can be changed with
 each meter. Missing observations are not filled with synthetic readings or
 zeroes.
 
-When a regular 900- or 3600-second cadence can be established from explicit
-metadata or regular supported timestamps, the chart breaks its line across a
-missing observation. Irregular spacing is left unknown; it is not assigned a
-default interval. Current backend payloads have no interval metadata, so the
-frontend cannot prove gaps for those payloads until the contract is extended.
+The frontend never infers backend measurement duration from timestamp spacing.
+Missing or mixed interval metadata produces unknown physical coverage. Gaps,
+overlaps, and observations crossing a requested boundary are not silently
+filled or prorated.
 
 ## Temporal query boundaries
 
@@ -95,16 +97,26 @@ The backend uses half-open ranges:
 start <= timestamp < end
 ```
 
-The dashboard preserves this interpretation. For a visualization query, the
-start is the latest timestamp for that meter minus the configured horizon. The
-end is the exact latest timestamp plus one second, matching the current API
-timestamp precision. This is only an inclusion boundary for the timestamp; it
-does not claim that the latest observation's complete physical measurement
-interval is covered.
+The dashboard preserves this interpretation. When the latest observation's
+timestamp describes its start and `interval_seconds` is known, the physical
+window is:
 
-If the backend changes timestamp precision or exposes interval metadata, the
-upper-bound helper must be updated with that documented precision. The frontend
-must not add an assumed 15-minute or 60-minute duration to a latest reading.
+```text
+physical_end = latest_timestamp + interval_seconds
+physical_start = physical_end - configured_horizon
+query = [physical_start, physical_end)
+```
+
+When interval metadata is absent, the frontend uses a timestamp-only fallback
+that includes the latest timestamp at the source precision and marks physical
+coverage unknown. It never adds an assumed 15-minute or 60-minute duration.
+Multi-meter summaries and analysis requests use one common explicitly labeled
+range. Per-meter synchronization and coverage remain visible in the analysis
+response; readings from different per-meter periods are not combined silently.
+
+Fractional timestamps up to microsecond precision are preserved when building
+query boundaries. Historical timestamps remain naive and are not converted to
+UTC or browser-local time.
 
 Historical pagination is bounded and filtered per meter. A full page at the
 safety limit is treated as incomplete and produces an error; it is never
@@ -148,7 +160,7 @@ settings because authentication and server-side settings contracts are not
 available. CSV/demo settings remain local and continue to support the existing
 demo screens.
 
-### Required and optional future fields
+### Business Logic analysis fields
 
 | Capability | Required fields before display | Optional fields | Frontend rule |
 |---|---|---|---|
@@ -160,6 +172,13 @@ demo screens.
 | Reports | report identity or request identity, meter scope, period, status, content type, download reference | generation time, evidence/coverage metadata, error detail | Durable jobs and public endpoints are backend responsibilities. |
 | Progress/evidence | status, observed period, coverage/observation counts, insufficiency reason | data-quality flags, gaps, duplicate counts, model metadata | Preserve incomplete-history and unavailable states. |
 | Measurement metadata | measurement interval and timestamp precision, with explicit semantics | publishing cadence, aggregation interval | Never infer physical coverage from publishing cadence or row count. |
+
+`POST /api/v1/analysis` returns one result per requested meter. The frontend
+uses `analysis_status`, source/analyzed counts, interval lists, coverage
+seconds/ratios, window counts, and the selected aggregation interval to label
+results. `cost` and `carbon` are displayed only when non-null and their status
+is `available`. Threshold alerts are read-only and preserve their stable IDs;
+they are not AI anomalies.
 
 Analytical result responses should include their meter grouping and selected
 aggregation interval. A multi-meter aggregate must not be interpreted as each
@@ -184,22 +203,29 @@ history. Backend report integration remains pending a documented contract for
 scope, period, status, generation, download, and evidence metadata. No browser
 report calculation should be presented as a backend analytical report.
 
-## Outstanding backend contract decisions
+## Published backend documentation discrepancies
+
+The published runtime/OpenAPI contracts use `interval_seconds`, while one
+older section of `docs/frontend-analytics-integration.md` still refers to
+`measurement_interval_seconds` and says interval metadata is not exposed.
+`contracts/websocket.md` also contains an outdated statement describing
+telemetry storage as in-memory, which conflicts with the persistent
+consolidation implementation. The frontend follows the actual OpenAPI,
+REST, WebSocket payload, and analysis response shapes. Backend documentation
+was not modified in this frontend change.
+
+## Remaining backend contract decisions
 
 Before enabling analytical screens in backend mode, the backend team must
 document:
 
-1. the measurement interval field name, allowed values, and timestamp precision;
-2. whether timestamps describe interval starts, interval ends, or point
-   observations;
-3. the timezone policy for historical data and tariff schedules;
-4. cost semantics, tariff versioning, currency, and whether costs are stored or
+1. the timezone policy for historical data and tariff schedules;
+2. cost semantics, tariff versioning, currency, and whether costs are stored or
    calculated;
-5. carbon-factor semantics, source/version, units, and grid import/export
+3. carbon-factor semantics, source/version, units, and grid import/export
    treatment;
-6. threshold-alert versus AI-anomaly schemas and lifecycle operations;
-7. recommendation evidence, savings assumptions, and status transitions;
-8. report request/download behavior and whether generation is synchronous;
-9. analysis progress and insufficient-evidence semantics; and
-10. complete-history query semantics when the requested period exceeds the
+4. AI-anomaly, AI-alert, and recommendation schemas;
+5. report request/download behavior and whether generation is synchronous;
+6. analysis progress and insufficient-evidence semantics; and
+7. complete-history query semantics when the requested period exceeds the
     bounded visualization horizon.

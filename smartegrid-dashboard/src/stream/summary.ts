@@ -7,6 +7,7 @@ export const SUMMARY_REFRESH_MS = 5_000;
 export interface ObservedRange {
   start: string;
   latest: string;
+  latestIntervalSeconds?: number | null;
 }
 
 export interface SummaryRequestRange {
@@ -33,31 +34,43 @@ export function extendObservedRange(
 
   for (const reading of readings) {
     if (!next) {
-      next = { start: reading.timestamp, latest: reading.timestamp };
+      next = {
+        start: reading.timestamp,
+        latest: reading.timestamp,
+        latestIntervalSeconds: reading.interval_seconds,
+      };
       continue;
     }
 
     if (compareTimestamps(reading.timestamp, next.start) < 0) next.start = reading.timestamp;
-    if (compareTimestamps(reading.timestamp, next.latest) > 0) next.latest = reading.timestamp;
+    if (compareTimestamps(reading.timestamp, next.latest) > 0) {
+      next.latest = reading.timestamp;
+      next.latestIntervalSeconds = reading.interval_seconds;
+    }
   }
 
   if (next && horizonMs !== undefined && horizonMs > 0 && Number.isFinite(horizonMs)) {
     // Calendar arithmetic is delegated to the timestamp helper so no
     // timezone is assigned to the source measurement.
-    const cutoff = addSecondsNaive(next.latest, -horizonMs / 1000);
-    if (compareTimestamps(next.start, cutoff) < 0) next.start = cutoff;
+    const physicalEnd = next.latestIntervalSeconds
+      ? addSecondsNaive(next.latest, next.latestIntervalSeconds)
+      : next.latest;
+    const cutoff = addSecondsNaive(physicalEnd, -horizonMs / 1000);
+    next.start = cutoff;
   }
 
   return next;
 }
 
 export function summaryRequestRange(observed: ObservedRange): SummaryRequestRange {
+  const end = observed.latestIntervalSeconds
+    ? addSecondsNaive(observed.latest, observed.latestIntervalSeconds)
+    : exclusiveUpperBound(observed.latest);
   return {
     start: apiTimestamp(observed.start),
-    // The backend's end bound is exclusive. Advance one second, matching the
-    // current API timestamp precision, to include the latest timestamp only.
-    // This does not claim coverage of that measurement's physical interval.
-    end: exclusiveUpperBound(observed.latest),
+    // The common aggregate range ends at the physical end when known. Without
+    // interval metadata this only includes the latest timestamp at precision.
+    end: apiTimestamp(end),
   };
 }
 

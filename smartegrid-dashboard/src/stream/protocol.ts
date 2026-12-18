@@ -1,4 +1,4 @@
-import { parseReading, ApiProtocolError } from "../api/validation";
+import { parseBackendReading, ApiProtocolError } from "../api/validation";
 import type { Reading, TelemetryUpdatedEvent } from "../types";
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -27,7 +27,7 @@ export function parseTelemetryEvent(value: unknown): TelemetryUpdatedEvent {
   return {
     type: "telemetry.updated",
     version: "1.0",
-    data: event.data.map(parseReading),
+    data: event.data.map(parseBackendReading),
   };
 }
 

@@ -48,10 +48,7 @@ function mergeSameTimestamp(existing: Reading, incoming: Reading): Reading {
     battery_soc_kwh: optionalValue(incoming.battery_soc_kwh, existing.battery_soc_kwh),
     grid_import_kwh: optionalValue(incoming.grid_import_kwh, existing.grid_import_kwh),
     grid_export_kwh: optionalValue(incoming.grid_export_kwh, existing.grid_export_kwh),
-    measurement_interval_seconds: optionalValue(
-      incoming.measurement_interval_seconds,
-      existing.measurement_interval_seconds,
-    ),
+    interval_seconds: optionalValue(incoming.interval_seconds, existing.interval_seconds),
   };
 }
 
@@ -111,7 +108,10 @@ export function mergeHistory(
     }
 
     const latest = ordered[ordered.length - 1];
-    const cutoff = addSecondsNaive(latest.timestamp, -horizonMs / 1000);
+    const physicalEnd = latest.interval_seconds
+      ? addSecondsNaive(latest.timestamp, latest.interval_seconds)
+      : latest.timestamp;
+    const cutoff = addSecondsNaive(physicalEnd, -horizonMs / 1000);
     next[meterId] = ordered.filter(reading => compareTimestamps(reading.timestamp, cutoff) >= 0);
   }
 

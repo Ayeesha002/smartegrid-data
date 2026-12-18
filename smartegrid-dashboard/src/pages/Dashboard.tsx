@@ -4,6 +4,8 @@ import { useLiveReadings } from "../stream/useLiveReadings";
 import { LiveUsageChart } from "../components/LiveUsageChart";
 import { MeterLoadBars } from "../components/MeterLoadBars";
 import { AnalyticsMetric } from "../components/AnalyticsMetric";
+import { BusinessAnalysisPanel } from "../components/BusinessAnalysisPanel";
+import { AnalyticsStatePanel } from "../components/AnalyticsStatePanel";
 
 const band = { off_peak: "Off-peak", peak: "Peak", weekend: "Weekend" } as Record<string, string>;
 
@@ -17,6 +19,10 @@ export function Dashboard(live: Live) {
   const series = history[activeMeter] ?? [];
   const now = series[series.length - 1];
   const [meterName, setMeterName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (live.mode === "backend" && activeMeter) live.refreshAnalysis();
+  }, [activeMeter]);
 
   useEffect(() => {
     if (live.mode !== "backend" || !activeMeter) {
@@ -54,10 +60,19 @@ export function Dashboard(live: Live) {
   const tariff = now.tariff_band ? band[now.tariff_band] ?? now.tariff_band : "Unavailable";
   const combinedLabel = live.latestSynchronized ? "Combined now" : "Combined observed";
   const observedPeriod = isBackend && summary
-    ? `${summary.start.slice(0, 16)} to ${summary.end.slice(0, 16)} (timestamp window)`
+    ? `${summary.start.slice(0, 19)} to ${summary.end.slice(0, 19)} (common timestamp window${live.latestSynchronized ? "" : "; meter coverage incomplete"})`
     : undefined;
   const hasTariffData = series.some(reading => reading.tariff_band !== null);
   const hasAnomalyData = series.some(reading => reading.anomaly !== null || reading.anomaly_type !== null);
+  const coverage = live.historyCoverage[activeMeter];
+  const coverageLabel = coverage
+      ? coverage.status === "complete"
+      ? `physical coverage ${((coverage.ratio ?? 0) * 100).toFixed(1)}%`
+      : coverage.status === "incomplete" ? "physical coverage incomplete" : "physical coverage unknown"
+    : "physical coverage unavailable";
+  const analysisResult = live.analysis.status === "available"
+    ? live.analysis.data.results.find(result => result.meter_id === activeMeter)
+    : undefined;
   return (
     <>
       <div className="toolbar end">
@@ -97,9 +112,17 @@ export function Dashboard(live: Live) {
           {hasTariffData && <><i className="l-peak" /> Peak tariff</>}
           {hasAnomalyData && <><i className="l-alert" /> Unusual spike</>}
           {observedPeriod && ` · API summary: ${observedPeriod}`}
+          {isBackend && ` · ${coverageLabel}`}
         </p>
         <LiveUsageChart data={series} />
       </section>
+
+      {isBackend && analysisResult && live.analysis.status === "available" && (
+        <BusinessAnalysisPanel analysis={live.analysis.data} result={analysisResult} />
+      )}
+      {isBackend && !analysisResult && live.analysis.status !== "available" && live.analysis.status !== "empty" && (
+        <AnalyticsStatePanel title="Business Logic" state={live.analysis} />
+      )}
 
       <section className="panel">
         <h2>All meters right now</h2>

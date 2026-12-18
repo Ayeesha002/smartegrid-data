@@ -53,6 +53,9 @@ fieldset { border:0; margin:0; padding:0; min-width:0; display:grid; gap:16px; }
 .actions { display:flex; gap:8px; }
 .empty, .notice { color:var(--muted); }
 .analytics-state { min-height:110px; }
+.analytics-results { border-left:4px solid var(--solar); }
+.metric-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px 24px; }
+.metric-grid dd { margin-top:2px; }
 .connection-error { margin:0; }
 .metric-unavailable { color:var(--muted); font-weight:500; }
 .errors { color:var(--alert); }

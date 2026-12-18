@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   fetchBoundedHistoricalReadings,
+  fetchBusinessAnalysis,
   fetchEnergySummary,
   fetchHealth,
   fetchLatestReadings,
@@ -8,7 +10,17 @@ import {
   isRequestCancelled,
   WS_URL,
 } from "../api/client";
-import type { EnergySummary, HealthResponse, Meter, Reading } from "../types";
+import type {
+  AnalysisRequest,
+  AnalysisResponse,
+  EnergySummary,
+  HealthResponse,
+  Meter,
+  Reading,
+} from "../types";
+import type { AnalyticsViewState } from "../analytics/presentation";
+import { BusinessAnalysisCoordinator } from "../analytics/coordinator";
+import { commonAnalysisWindow } from "../analytics/range";
 import { CsvReplaySource, WebSocketSource, type ReadingSource, type SourceStatus } from "./sources";
 import { dataSourceMode } from "./mode";
 import {
@@ -24,12 +36,28 @@ import {
   SummaryRefreshCoordinator,
   type ObservedRange,
 } from "./summary";
-import { historicalWindowsForLatest } from "./history";
+import {
+  historicalWindowForLatest,
+  historicalWindowsForLatest,
+  physicalCoverageForWindow,
+  type PhysicalCoverage,
+} from "./history";
 import { comparableTimestamp } from "../utils/time";
 
 const MODE = dataSourceMode(import.meta.env.VITE_DATA_SOURCE);
 const HISTORY_HORIZON_HOURS = parseHistoryHorizonHours(import.meta.env.VITE_HISTORY_HORIZON_HOURS);
 const HISTORY_HORIZON_MS = HISTORY_HORIZON_HOURS * 60 * 60 * 1000 || DEFAULT_HISTORY_HORIZON_MS;
+const ANALYSIS_REFRESH_MS = parsePositiveInteger(import.meta.env.VITE_ANALYSIS_REFRESH_MS, 5_000);
+const ANALYSIS_INTERVAL_SECONDS = parsePositiveInteger(import.meta.env.VITE_ANALYSIS_INTERVAL_SECONDS, 900);
+const ANALYSIS_INCOMPLETE_POLICY = import.meta.env.VITE_ANALYSIS_INCOMPLETE_WINDOW_POLICY === "include_partial"
+  ? "include_partial"
+  : "exclude";
+
+function parsePositiveInteger(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
 
 export interface LiveReadingsState {
   mode: typeof MODE;
@@ -37,6 +65,9 @@ export interface LiveReadingsState {
   latest: Reading[];
   meters: Meter[];
   summary?: EnergySummary;
+  analysis: AnalyticsViewState<AnalysisResponse>;
+  historyCoverage: Record<string, PhysicalCoverage>;
+  refreshAnalysis: () => void;
   health?: HealthResponse;
   status: SourceStatus;
   error?: string;
@@ -57,6 +88,15 @@ interface SyncContext {
 }
 
 function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { detail?: unknown } | undefined;
+    const detail = body?.detail;
+    if (typeof detail === "string") return `SmartEGrid request failed (${error.status}): ${detail}`;
+    if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") {
+      return `SmartEGrid request failed (${error.status}): ${detail.message}`;
+    }
+    return `SmartEGrid request failed (${error.status})`;
+  }
   return error instanceof Error ? error.message : "Unable to read SmartEGrid data.";
 }
 
@@ -84,6 +124,10 @@ export function useLiveReadings(): LiveReadingsState {
   const [latestByMeter, setLatestByMeter] = useState<LatestByMeter>({});
   const [meters, setMeters] = useState<Meter[]>([]);
   const [summary, setSummary] = useState<EnergySummary>();
+  const [analysis, setAnalysis] = useState<AnalyticsViewState<AnalysisResponse>>({
+    status: "empty",
+    detail: "Waiting for synchronized telemetry.",
+  });
   const [health, setHealth] = useState<HealthResponse>();
   const [status, setStatus] = useState<SourceStatus>("starting");
   const [error, setError] = useState<string>();
@@ -94,8 +138,36 @@ export function useLiveReadings(): LiveReadingsState {
   const syncControllerRef = useRef<AbortController>();
   const syncContextRef = useRef<SyncContext>();
   const summaryCoordinatorRef = useRef<SummaryRefreshCoordinator>();
+  const analysisCoordinatorRef = useRef<BusinessAnalysisCoordinator>();
+  const latestByMeterRef = useRef<LatestByMeter>({});
+  const metersRef = useRef<Meter[]>([]);
+  const analysisInitializedRef = useRef(false);
   const recoveryBaselineRef = useRef<ObservedRange>();
   const recoveryFallbackRef = useRef(false);
+
+  const buildAnalysisRequest = (): AnalysisRequest | undefined => {
+    const latest = Object.values(latestByMeterRef.current);
+    const expectedMeterIds = metersRef.current.map(meter => meter.meter_id);
+    const window = commonAnalysisWindow(latest, expectedMeterIds, HISTORY_HORIZON_MS);
+    if (!window) return undefined;
+    return {
+      meter_ids: window.meterIds,
+      start: window.start,
+      end: window.end,
+      aggregation_interval_seconds: ANALYSIS_INTERVAL_SECONDS,
+      incomplete_window_policy: ANALYSIS_INCOMPLETE_POLICY,
+      analysis_mode: "business_logic",
+    };
+  };
+
+  const queueAnalysis = (immediate = false): void => {
+    const request = buildAnalysisRequest();
+    if (!request) return;
+    analysisCoordinatorRef.current?.queue(request);
+    if (immediate) void analysisCoordinatorRef.current?.refreshNow();
+  };
+
+  const refreshAnalysis = (): void => queueAnalysis(true);
 
   const applyReadings = (readings: Reading[], source: "stream" | "rest" = "stream") => {
     if (!mountedRef.current || readings.length === 0) return;
@@ -121,6 +193,7 @@ export function useLiveReadings(): LiveReadingsState {
     setLatestByMeter({});
     setHistory({});
     setSummary(undefined);
+    setAnalysis({ status: "empty", detail: "Waiting for synchronized telemetry." });
   };
 
   const syncFromRest = async (recovery = false) => {
@@ -210,6 +283,11 @@ export function useLiveReadings(): LiveReadingsState {
   };
 
   useEffect(() => {
+    latestByMeterRef.current = latestByMeter;
+    metersRef.current = meters;
+  }, [latestByMeter, meters]);
+
+  useEffect(() => {
     mountedRef.current = true;
     let cancelled = false;
     const source = MODE === "backend"
@@ -217,6 +295,28 @@ export function useLiveReadings(): LiveReadingsState {
       : new CsvReplaySource();
 
     sourceRef.current = source;
+    if (MODE === "backend") {
+      const coordinator = new BusinessAnalysisCoordinator(
+        (request, signal) => fetchBusinessAnalysis(request, signal),
+        {
+          onStart: () => {
+            if (!cancelled) setAnalysis({ status: "loading" });
+          },
+          onResult: response => {
+            if (!cancelled) setAnalysis({ status: "available", data: response });
+          },
+          onError: analysisError => {
+            if (!cancelled && !isRequestCancelled(analysisError)) {
+              setAnalysis({ status: "error", detail: errorMessage(analysisError) });
+            }
+          },
+        },
+        undefined,
+        ANALYSIS_REFRESH_MS,
+      );
+      analysisCoordinatorRef.current = coordinator;
+      coordinator.start();
+    }
     const callbacks = {
       onReadings: (readings: Reading[]) => applyReadings(readings, "stream"),
       onStatus: (nextStatus: SourceStatus) => {
@@ -275,6 +375,9 @@ export function useLiveReadings(): LiveReadingsState {
       syncControllerRef.current?.abort();
       summaryCoordinatorRef.current?.stop();
       summaryCoordinatorRef.current = undefined;
+      analysisCoordinatorRef.current?.stop();
+      analysisCoordinatorRef.current = undefined;
+      analysisInitializedRef.current = false;
       recoveryBaselineRef.current = undefined;
       recoveryFallbackRef.current = false;
       source.stop();
@@ -288,9 +391,27 @@ export function useLiveReadings(): LiveReadingsState {
       !latestValue || comparableTimestamp(reading.timestamp) > comparableTimestamp(latestValue) ? reading.timestamp : latestValue
     ), "")
     : undefined;
-  const latestSynchronized = latest.length > 0 && latest.every(reading => (
+  const expectedMeterIds = meters.length
+    ? meters.map(meter => meter.meter_id)
+    : latest.map(reading => reading.meter_id);
+  const latestSynchronized = latest.length > 0
+    && latest.length === expectedMeterIds.length
+    && expectedMeterIds.every(meterId => latest.some(reading => reading.meter_id === meterId))
+    && latest.every(reading => (
     comparableTimestamp(reading.timestamp) === comparableTimestamp(latestTimestamp ?? "")
   ));
+
+  useEffect(() => {
+    if (MODE !== "backend" || latest.length === 0) return;
+    const immediate = !analysisInitializedRef.current;
+    analysisInitializedRef.current = true;
+    queueAnalysis(immediate);
+  }, [latestTimestamp, latest.length, meters.length]);
+
+  const historyCoverage = Object.fromEntries(latest.map(reading => {
+    const window = historicalWindowForLatest(reading, HISTORY_HORIZON_HOURS);
+    return [reading.meter_id, physicalCoverageForWindow(history[reading.meter_id] ?? [], window)];
+  }));
 
   const togglePause = () => {
     const source = sourceRef.current;
@@ -312,6 +433,9 @@ export function useLiveReadings(): LiveReadingsState {
     latest,
     meters,
     summary,
+    analysis,
+    historyCoverage,
+    refreshAnalysis,
     health,
     status,
     error,

@@ -1,11 +1,14 @@
-import { parseReading, parseReadingsResponse } from "../src/api/validation";
+import { parseAnalysisResponse, parseBackendReading, parseReading, parseReadingsResponse } from "../src/api/validation";
+import { analysisRequestBody, validateAnalysisRequest } from "../src/api/analysis";
 import { collectBoundedPages } from "../src/api/pagination";
 import { analyticsStateLabel } from "../src/analytics/presentation";
+import { BusinessAnalysisCoordinator } from "../src/analytics/coordinator";
+import { commonAnalysisWindow } from "../src/analytics/range";
 import { dataSourceMode } from "../src/stream/mode";
 import { parseTelemetryMessage } from "../src/stream/protocol";
 import { reconnectDelay } from "../src/stream/reconnect";
 import { mergeHistory, mergeLatest } from "../src/stream/state";
-import { historicalWindowForLatest } from "../src/stream/history";
+import { historicalWindowForLatest, physicalCoverageForWindow } from "../src/stream/history";
 import {
   backendSnapshotRequiresReset,
   SUMMARY_REFRESH_MS,
@@ -14,9 +17,9 @@ import {
   summaryRequestIsStale,
   summaryRequestRange,
 } from "../src/stream/summary";
-import { inferMeasurementIntervalSeconds } from "../src/utils/interval";
-import { addSecondsNaive, differenceNaiveMs, exclusiveUpperBound } from "../src/utils/time";
-import type { EnergySummary, Reading } from "../src/types";
+import { explicitMeasurementIntervals, inferMeasurementIntervalSeconds } from "../src/utils/interval";
+import { addSecondsNaive, apiTimestamp, differenceNaiveMs, exclusiveUpperBound, isNaiveTimestamp } from "../src/utils/time";
+import type { AnalysisRequest, AnalysisResponse, EnergySummary, Reading } from "../src/types";
 
 const assert: (condition: unknown, message: string) => asserts condition = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -38,6 +41,7 @@ const reading = (meter_id: string, timestamp: string, power_w: number, extras: P
 });
 
 const base = reading("M001", "2026-01-01 10:00:00", 1000);
+const backendBase = { ...base, interval_seconds: 900 };
 
 const page = parseReadingsResponse({
   meter_id: "M001",
@@ -46,7 +50,7 @@ const page = parseReadingsResponse({
   count: 1,
   limit: 1000,
   offset: 0,
-  data: [base],
+  data: [backendBase],
 });
 assert(page.data[0].estimated_cost_eur === null, "nullable analytical fields should be accepted");
 assert(page.limit === 1000 && page.offset === 0, "pagination metadata should be preserved");
@@ -61,21 +65,28 @@ const rawFields = parseReading({
   temperature_c: 20,
   battery_soc_kwh: null,
   grid_import_kwh: 0.25,
-  measurement_interval_seconds: 900,
+  interval_seconds: 900,
 });
 assert(rawFields.building_id === "B001", "known optional telemetry fields should be preserved");
-assert(rawFields.occupancy === 1 && rawFields.measurement_interval_seconds === 900, "optional telemetry metadata should be typed");
-assert(parseReading(base).measurement_interval_seconds === undefined, "missing interval metadata must remain unknown");
+assert(rawFields.occupancy === 1 && rawFields.interval_seconds === 900, "interval telemetry metadata should be typed");
+assert(parseReading(base).interval_seconds === undefined, "missing interval metadata must remain unknown");
+let missingBackendIntervalRejected = false;
+try {
+  parseBackendReading(base);
+} catch {
+  missingBackendIntervalRejected = true;
+}
+assert(missingBackendIntervalRejected, "backend readings must expose interval_seconds");
 
 const eventReadings = parseTelemetryMessage(JSON.stringify({
   type: "telemetry.updated",
   version: "1.0",
-  data: [base, reading("M002", "2026-01-01 10:00:00", 1200)],
+  data: [backendBase, { ...reading("M002", "2026-01-01 10:00:00", 1200), interval_seconds: 900 }],
 }));
 assert(eventReadings.length === 2, "telemetry envelope should expose all readings");
 let flatArrayRejected = false;
 try {
-  parseTelemetryMessage(JSON.stringify([base]));
+  parseTelemetryMessage(JSON.stringify([backendBase]));
 } catch {
   flatArrayRejected = true;
 }
@@ -115,28 +126,61 @@ assert(
 assert(boundedHistory.M002.length === 1, "history retention should be independent per meter");
 
 const quarterHour = [
-  reading("M001", "2026-01-01 00:00:00", 100),
-  reading("M001", "2026-01-01 00:15:00", 110),
-  reading("M001", "2026-01-01 00:45:00", 120),
+  { ...reading("M001", "2026-01-01 00:00:00", 100), interval_seconds: 900 },
+  { ...reading("M001", "2026-01-01 00:15:00", 110), interval_seconds: 900 },
+  { ...reading("M001", "2026-01-01 00:45:00", 120), interval_seconds: 900 },
 ];
 const hourly = [
-  reading("M002", "2026-01-01 00:00:00", 100),
-  reading("M002", "2026-01-01 01:00:00", 110),
-  reading("M002", "2026-01-01 03:00:00", 120),
+  { ...reading("M002", "2026-01-01 00:00:00", 100), interval_seconds: 3600 },
+  { ...reading("M002", "2026-01-01 01:00:00", 110), interval_seconds: 3600 },
+  { ...reading("M002", "2026-01-01 03:00:00", 120), interval_seconds: 3600 },
 ];
 const irregular = [
   reading("M003", "2026-01-01 00:00:00", 100),
   reading("M003", "2026-01-01 00:17:00", 110),
 ];
-assert(inferMeasurementIntervalSeconds(quarterHour) === 900, "regular 15-minute observations should be recognized");
-assert(inferMeasurementIntervalSeconds(hourly) === 3600, "regular hourly observations with a gap should be recognized");
+assert(inferMeasurementIntervalSeconds(quarterHour) === 900, "explicit 15-minute observations should be recognized");
+assert(inferMeasurementIntervalSeconds(hourly) === 3600, "explicit hourly observations should be recognized");
 assert(inferMeasurementIntervalSeconds(irregular) === undefined, "irregular spacing must not receive a default interval");
+assert(explicitMeasurementIntervals(quarterHour).join(",") === "900", "explicit interval metadata should be listed");
+assert(inferMeasurementIntervalSeconds([
+  { ...quarterHour[0], interval_seconds: 3600 },
+  quarterHour[1],
+]) === undefined, "mixed source intervals must not be reported as one interval");
 
 assert(addSecondsNaive("2026-01-01 23:59:59", 1) === "2026-01-02T00:00:00", "naive timestamp arithmetic should preserve calendar fields");
 assert(exclusiveUpperBound("2026-01-01 10:00:00") === "2026-01-01T10:00:01", "exclusive bounds should use timestamp precision");
+assert(exclusiveUpperBound("2026-01-01 10:00:00.123456") === "2026-01-01T10:00:00.123457", "exclusive bounds should preserve microsecond precision");
+assert(apiTimestamp("2026-01-01 10:00:00.123456") === "2026-01-01T10:00:00.123456", "API timestamps should preserve fractions");
+assert(isNaiveTimestamp("2026-01-01 10:00:00.123456") && !isNaiveTimestamp("2026-01-01T10:00:00Z"), "historical timestamps must remain naive");
 assert(differenceNaiveMs("2026-01-01 10:00:00", "2026-01-01 09:00:00") === 60 * 60 * 1000, "naive timestamp differences should be deterministic");
 const queryWindow = historicalWindowForLatest(base, 24);
 assert(queryWindow.start === "2025-12-31T10:00:00" && queryWindow.end === "2026-01-01T10:00:01", "history queries should be bounded to the visualization horizon");
+const physicalWindow = historicalWindowForLatest(
+  { ...reading("M001", "2026-01-01T23:45:00", 1000), interval_seconds: 900 },
+  24,
+);
+assert(
+  physicalWindow.start === "2026-01-01T00:00:00"
+  && physicalWindow.end === "2026-01-02T00:00:00"
+  && physicalWindow.physicalCoverageKnown,
+  "known 15-minute observations should use their physical end for a 24-hour window",
+);
+const completeCoverage = physicalCoverageForWindow(
+  quarterHour.slice(0, 2),
+  { start: "2026-01-01T00:00:00", end: "2026-01-01T00:30:00" },
+);
+assert(completeCoverage.status === "complete" && completeCoverage.observedSeconds === 1800, "complete physical coverage should sum explicit durations");
+const gapCoverage = physicalCoverageForWindow(
+  [quarterHour[0], quarterHour[2]],
+  { start: "2026-01-01T00:00:00", end: "2026-01-01T00:45:00" },
+);
+assert(gapCoverage.status === "incomplete", "gaps must not be represented as complete coverage");
+const unknownCoverage = physicalCoverageForWindow(
+  [base],
+  { start: "2026-01-01T10:00:00", end: "2026-01-01T10:15:00" },
+);
+assert(unknownCoverage.status === "unknown" && unknownCoverage.ratio === null, "missing interval metadata must keep coverage unknown");
 
 assert(analyticsStateLabel({ status: "loading" }) === "Loading analytical data…", "analytics loading state should be explicit");
 assert(analyticsStateLabel({ status: "empty" }).includes("No observations"), "analytics empty state should be explicit");
@@ -144,6 +188,99 @@ assert(analyticsStateLabel({ status: "unavailable", reason: "tariff-context-unav
 assert(analyticsStateLabel({ status: "insufficient-history", availableObservations: 2, requiredObservations: 4 }).includes("2/4"), "analytics insufficient-history state should preserve evidence");
 assert(analyticsStateLabel({ status: "error", detail: "Analytics failed" }) === "Analytics failed", "analytics error state should preserve its detail");
 assert(analyticsStateLabel({ status: "available", data: { value: 1 } }) === "Available", "analytics available state should be explicit");
+
+const analysisPayload = {
+  analysis_id: "analysis-1",
+  analysis_mode: "business_logic",
+  analysis_status: "partial",
+  meter_ids: ["M001", "M002"],
+  start: "2026-01-01T00:00:00.000000",
+  end: "2026-01-01T01:00:00.000000",
+  analysis_interval_seconds: 3600,
+  aggregation_interval_seconds: 3600,
+  incomplete_window_policy: "exclude",
+  source_reading_count: 5,
+  analyzed_reading_count: 4,
+  results: [{
+    result_id: "result-1",
+    meter_id: "M001",
+    analysis_status: "complete",
+    source_reading_count: 4,
+    analyzed_reading_count: 4,
+    measurement_interval_seconds: 900,
+    measurement_intervals_seconds: [900],
+    source_coverage_seconds: 3600,
+    source_coverage_ratio: 1,
+    analyzed_coverage_seconds: 3600,
+    window_count: 1,
+    complete_window_count: 1,
+    incomplete_window_count: 0,
+    energy: {
+      total_energy_kwh: 1,
+      solar_generation_kwh: 0.1,
+      grid_import_kwh: 0.9,
+      grid_export_kwh: 0.05,
+      battery_charge_kwh: 0,
+      battery_discharge_kwh: 0,
+      net_grid_energy_kwh: 0.85,
+    },
+    cost: null,
+    cost_status: "unavailable_context",
+    carbon: null,
+    carbon_status: "unavailable_context",
+    alerts: [{
+      alert_id: "alert-1",
+      meter_id: "M001",
+      alert_source: "business_logic_threshold",
+      alert_type: "threshold_power_w",
+      severity: "high",
+      timestamp: "2026-01-01T00:00:00.000000",
+      message: "Power exceeded threshold",
+      action: null,
+    }],
+  }],
+};
+const parsedAnalysis = parseAnalysisResponse(analysisPayload);
+assert(parsedAnalysis.aggregation_interval_seconds === 3600, "analysis interval metadata should be parsed");
+assert(parsedAnalysis.results[0].energy.grid_export_kwh === 0.05, "grid export should remain distinct from consumption");
+assert(parsedAnalysis.results[0].cost === null && parsedAnalysis.results[0].cost_status === "unavailable_context", "missing cost context must remain unavailable");
+assert(parsedAnalysis.results[0].alerts[0].alert_id === "alert-1", "threshold alert identity should be preserved");
+const requestBody = analysisRequestBody({
+  meter_ids: ["M001"],
+  start: "2026-01-01T00:00:00.123456",
+  end: "2026-01-01T01:00:00.123456",
+  aggregation_interval_seconds: 900,
+  incomplete_window_policy: "include_partial",
+});
+assert(requestBody.analysis_mode === "business_logic", "analysis requests should default to the implemented mode");
+let awareAnalysisRejected = false;
+try {
+  validateAnalysisRequest({ ...requestBody, start: "2026-01-01T00:00:00Z" });
+} catch {
+  awareAnalysisRejected = true;
+}
+assert(awareAnalysisRejected, "analysis requests must reject timezone-aware historical timestamps");
+
+const commonWindow = commonAnalysisWindow(
+  [
+    { ...reading("M001", "2026-01-01T10:00:00", 1000), interval_seconds: 900 },
+    { ...reading("M002", "2026-01-01T10:00:00", 1200), interval_seconds: 900 },
+  ],
+  ["M001", "M002"],
+  60 * 60 * 1000,
+);
+assert(
+  commonWindow?.start === "2026-01-01T09:15:00"
+  && commonWindow.end === "2026-01-01T10:15:00"
+  && commonWindow.coverageStatus === "complete",
+  "multi-meter analysis should use one common physical range",
+);
+const unsynchronizedWindow = commonAnalysisWindow(
+  [{ ...reading("M001", "2026-01-01T10:00:00", 1000), interval_seconds: 900 }],
+  ["M001", "M002"],
+  60 * 60 * 1000,
+);
+assert(unsynchronizedWindow?.coverageStatus === "incomplete", "missing meter synchronization must remain incomplete");
 
 async function runPaginationTests(): Promise<void> {
   const offsets: number[] = [];
@@ -222,6 +359,86 @@ class FakeTimer {
   }
 }
 
+const analysisRequest: AnalysisRequest = {
+  meter_ids: ["M001", "M002"],
+  start: "2026-01-01T00:00:00.000000",
+  end: "2026-01-01T01:00:00.000000",
+  aggregation_interval_seconds: 3600,
+  incomplete_window_policy: "exclude",
+  analysis_mode: "business_logic",
+};
+
+async function runAnalysisCoordinatorTests(): Promise<void> {
+  const timer = new FakeTimer();
+  const requests: AnalysisRequest[] = [];
+  const results: AnalysisResponse[] = [];
+  const starts: AnalysisRequest[] = [];
+  const errors: unknown[] = [];
+  const coordinator = new BusinessAnalysisCoordinator(
+    async request => {
+      requests.push(request);
+      return parsedAnalysis;
+    },
+    {
+      onStart: request => starts.push(request),
+      onResult: result => results.push(result),
+      onError: error => errors.push(error),
+    },
+    timer,
+  );
+  coordinator.start();
+  assert(timer.delay === 5000, "analysis refresh should use the five-second default cadence");
+  coordinator.queue({ ...analysisRequest, aggregation_interval_seconds: 900 });
+  coordinator.queue(analysisRequest);
+  await coordinator.refresh();
+  assert(requests.length === 1 && requests[0].aggregation_interval_seconds === 3600, "queued analysis requests should coalesce");
+  assert(starts.length === 1 && results.length === 1 && errors.length === 0, "successful analysis should publish one typed result");
+  coordinator.stop();
+  assert(timer.clearCount === 1, "analysis timer should be cleared on stop");
+
+  let firstResolve: ((response: AnalysisResponse) => void) | undefined;
+  let callCount = 0;
+  const staleResults: AnalysisResponse[] = [];
+  const staleCoordinator = new BusinessAnalysisCoordinator(
+    request => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise(resolve => { firstResolve = resolve; });
+      }
+      return Promise.resolve({ ...parsedAnalysis, analysis_id: "analysis-latest" });
+    },
+    { onStart: () => undefined, onResult: result => staleResults.push(result), onError: error => { throw error; } },
+  );
+  staleCoordinator.queue(analysisRequest);
+  const first = staleCoordinator.refresh();
+  await Promise.resolve();
+  staleCoordinator.queue({ ...analysisRequest, aggregation_interval_seconds: 900 });
+  firstResolve!(parsedAnalysis);
+  await first;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert(callCount === 2 && staleResults.length === 1 && staleResults[0].analysis_id === "analysis-latest", "stale analysis responses must be discarded");
+  staleCoordinator.stop();
+
+  let aborted = false;
+  let cancellationErrors = 0;
+  const cancellationCoordinator = new BusinessAnalysisCoordinator(
+    (_request, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        const abortError = new Error("cancelled");
+        abortError.name = "AbortError";
+        reject(abortError);
+      });
+    }),
+    { onStart: () => undefined, onResult: () => { throw new Error("cancelled analysis published a result"); }, onError: () => { cancellationErrors += 1; } },
+  );
+  cancellationCoordinator.queue(analysisRequest);
+  const cancellation = cancellationCoordinator.refresh();
+  cancellationCoordinator.stop();
+  await cancellation;
+  assert(aborted && cancellationErrors === 0, "cancelled analysis should not become a user-facing error");
+}
+
 async function runSummaryTests(): Promise<void> {
 const summaryCalls: Array<{ start: string; end: string }> = [];
 const summaries: EnergySummary[] = [];
@@ -245,9 +462,9 @@ const finalObserved = reading("M009", "2026-01-07T23:45:00", 16992.53);
 coordinator.observe([firstObserved]);
 await coordinator.refresh();
 assert(
-  summaryCalls[0].start === "2026-01-01T00:00:00"
+  summaryCalls[0].start === "2025-12-31T00:00:00"
   && summaryCalls[0].end === "2026-01-01T00:00:01",
-  "summary range should include the exact latest timestamp at API precision",
+  "summary range should use a deterministic one-day timestamp window when interval metadata is missing",
 );
 coordinator.observe([finalObserved]);
 await coordinator.refresh();
@@ -256,6 +473,15 @@ assert(
   && summaryCalls[1].end === "2026-01-07T23:45:01"
   && summaries[1].end === summaryCalls[1].end,
   "summary refresh should retain the bounded observed range and include the final timestamp",
+);
+const physicalObserved = extendObservedRange(undefined, [{
+  ...reading("M010", "2026-01-02T23:45:00", 1000),
+  interval_seconds: 900,
+}], 24 * 60 * 60 * 1000);
+assert(
+  physicalObserved && summaryRequestRange(physicalObserved).start === "2026-01-02T00:00:00"
+  && summaryRequestRange(physicalObserved).end === "2026-01-03T00:00:00",
+  "summary ranges should use the latest physical observation end when available",
 );
 coordinator.stop();
 assert(timer.clearCount === 1, "summary timer should be cleared on stop");
@@ -326,7 +552,7 @@ await cancellationRequest;
 assert(cancellationObserved && cancellationErrors === 0, "expected request cancellation must stay out of the error feed");
 }
 
-Promise.all([runSummaryTests(), runPaginationTests()]).then(
+Promise.all([runAnalysisCoordinatorTests(), runSummaryTests(), runPaginationTests()]).then(
   () => console.log("SmartEGrid integration tests passed"),
   error => { throw error; },
 );
