@@ -1,7 +1,8 @@
 import { parseAnalysisResponse, parseBackendReading, parseReading, parseReadingsResponse } from "../src/api/validation";
 import { analysisRequestBody, validateAnalysisRequest } from "../src/api/analysis";
 import { collectBoundedPages } from "../src/api/pagination";
-import { analyticsStateLabel } from "../src/analytics/presentation";
+import { analysisModeLabel, analyticsStateLabel, humanizeLabel } from "../src/analytics/presentation";
+import { filterAlerts, filterRecommendations } from "../src/analytics/filters";
 import { BusinessAnalysisCoordinator } from "../src/analytics/coordinator";
 import { commonAnalysisWindow } from "../src/analytics/range";
 import { aiAlerts, aiFindings, aiLoadShifting, aiRecommendations } from "../src/analytics/ai";
@@ -399,6 +400,18 @@ assert(parsedAI.results[0].ai_analysis?.load_shifting?.scenario_id === "scenario
 assert(parsedAI.results[0].ai_analysis?.alerts[0].alert_source === "ai_engine", "AI alerts should remain distinct from threshold alerts");
 assert(aiAlerts(parsedAI).length === 1 && aiFindings(parsedAI).length === 2, "AI alerts and findings should be independently deduplicated by stable identity");
 assert(aiRecommendations(parsedAI).length === 1 && aiLoadShifting(parsedAI).length === 1, "AI recommendations and scenarios should be collected without browser recalculation");
+assert(analysisModeLabel("retrospective_batch") === "Retrospective analysis", "retrospective AI mode should have a human-readable label");
+assert(humanizeLabel("threshold_power_w") === "Threshold Power W", "backend alert labels should be readable without changing their identifiers");
+assert(
+  filterAlerts(aiAlerts(parsedAI), { meterId: "M001", severity: "high", alertType: "ai_unusual_consumption" }).length === 1
+  && filterAlerts(parsedAnalysis.results[0].alerts, { meterId: "M001", severity: "medium", alertType: "all" }).length === 0,
+  "alert filters should keep AI and threshold alert collections independently scoped",
+);
+assert(
+  filterRecommendations(aiRecommendations(parsedAI), { meterId: "M001", category: "Load shifting", priority: "HIGH" }).length === 1
+  && filterRecommendations(aiRecommendations(parsedAI), { meterId: "M002", category: "all", priority: "all" }).length === 0,
+  "recommendation filters should preserve meter, category, and priority scope",
+);
 
 const causalPayload = {
   ...aiPayload,

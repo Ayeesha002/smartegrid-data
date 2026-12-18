@@ -1,12 +1,10 @@
-import { useState } from "react";
-import type { AIAnalysisMode } from "../types";
-import type { AnalyticsViewState } from "../analytics/presentation";
+import { useEffect, useState } from "react";
+import type { AIAnalysisMode, AnalysisResponse } from "../types";
+import { analysisModeLabel, scopeLabel, type AnalyticsViewState } from "../analytics/presentation";
+import { DEFAULT_BACKEND_PREFERENCES, type BackendPreferences } from "../ux/backendPreferences";
+import { useStored } from "../ux/storage";
 
 const HORIZONS = [24, 72, 168];
-
-function modeLabel(mode: AIAnalysisMode): string {
-  return mode === "retrospective_batch" ? "Retrospective batch" : "Live causal";
-}
 
 export function AIAnalysisControls({
   defaultMode,
@@ -16,13 +14,21 @@ export function AIAnalysisControls({
 }: {
   defaultMode: AIAnalysisMode;
   defaultHorizonHours: number;
-  state: AnalyticsViewState<unknown>;
+  state: AnalyticsViewState<AnalysisResponse>;
   onRun: (mode: AIAnalysisMode, horizonHours: number) => void;
 }) {
   const [mode, setMode] = useState<AIAnalysisMode>(defaultMode);
-  const initialHorizon = HORIZONS.includes(defaultHorizonHours) ? defaultHorizonHours : 168;
+  const [preferences] = useStored<BackendPreferences>("backend-preferences", DEFAULT_BACKEND_PREFERENCES);
+  const initialHorizon = HORIZONS.includes(preferences.aiHorizonHours)
+    ? preferences.aiHorizonHours
+    : HORIZONS.includes(defaultHorizonHours) ? defaultHorizonHours : 168;
   const [horizonHours, setHorizonHours] = useState(initialHorizon);
+  const [lastCompleted, setLastCompleted] = useState<AnalysisResponse>();
   const loading = state.status === "loading";
+
+  useEffect(() => {
+    if (state.status === "available") setLastCompleted(state.data);
+  }, [state]);
 
   return (
     <section className="panel ai-controls">
@@ -45,10 +51,30 @@ export function AIAnalysisControls({
           </select>
         </label>
         <button type="button" onClick={() => onRun(mode, horizonHours)} disabled={loading}>
-          {loading ? "Analysing…" : `Run ${modeLabel(mode)}`}
+          {loading ? "Analysing…" : `Run ${analysisModeLabel(mode)}`}
         </button>
       </div>
-      <p className="sub">AI resolution: 1 hour · source observations remain 15 or 60 minutes as declared by the backend.</p>
+      <div className="analysis-scope-grid">
+        <div>
+          <span className="metric-scope">Draft request</span>
+          <strong>{analysisModeLabel(mode)}</strong>
+          <span className="sub">{horizonHours} hours · all synchronized meters · 3600-second analysis</span>
+        </div>
+        <div>
+          <span className="metric-scope">Last completed result</span>
+          {lastCompleted ? (
+            <>
+              <strong>{analysisModeLabel(lastCompleted.ai_analysis_mode)}</strong>
+              <span className="sub">
+                {scopeLabel(lastCompleted.meter_ids)} · {lastCompleted.start.slice(0, 19)} to {lastCompleted.end.slice(0, 19)}
+              </span>
+            </>
+          ) : (
+            <span className="sub">No result has completed for this selection.</span>
+          )}
+        </div>
+      </div>
+      <p className="sub">AI resolution: 1 hour · source observations remain 15 or 60 minutes as declared by the backend. A retrospective result is not a live prediction.</p>
     </section>
   );
 }

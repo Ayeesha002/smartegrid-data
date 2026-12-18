@@ -1,11 +1,11 @@
 import type { AIAnalysis, AnalysisResponse, MeterAnalysisResult } from "../types";
 import { aiFindings } from "../analytics/ai";
+import { analysisModeLabel, humanizeLabel } from "../analytics/presentation";
 import { AnalyticsMetric } from "./AnalyticsMetric";
 import { AnalyticsStatePanel } from "./AnalyticsStatePanel";
-
-function modeLabel(mode: AIAnalysis["ai_analysis_mode"]): string {
-  return mode === "retrospective_batch" ? "Retrospective batch" : "Live causal";
-}
+import { HourlyProfileChart } from "./HourlyProfileChart";
+import { DEFAULT_BACKEND_PREFERENCES, type BackendPreferences } from "../ux/backendPreferences";
+import { useStored } from "../ux/storage";
 
 function aiStatePanel(result: MeterAnalysisResult): JSX.Element | null {
   if (result.ai_status === "not_requested") return null;
@@ -54,6 +54,7 @@ export function AIAnalysisPanel({
   analysis: AnalysisResponse;
   result: MeterAnalysisResult;
 }) {
+  const [preferences] = useStored<BackendPreferences>("backend-preferences", DEFAULT_BACKEND_PREFERENCES);
   const statePanel = aiStatePanel(result);
   if (statePanel) return statePanel;
   const ai = result.ai_analysis;
@@ -69,8 +70,8 @@ export function AIAnalysisPanel({
     <section className="panel analytics-results ai-results">
       <h2>{result.meter_id} — AI Engine</h2>
       <p className="legend">
-        {modeLabel(ai.ai_analysis_mode)} · hourly resolution · {analysis.start.slice(0, 19)} to {analysis.end.slice(0, 19)}
-        {` · ${ai.complete_window_count} complete windows`}
+        {analysisModeLabel(ai.ai_analysis_mode)} · hourly resolution · {analysis.start.slice(0, 19)} to {analysis.end.slice(0, 19)}
+        {` · ${ai.complete_window_count} complete windows · ${result.meter_id}`}
       </p>
       <p className={result.ai_status === "incomplete_coverage" ? "notice" : "sub"}>
         {coverageLabel} Source interval: {ai.source_interval_seconds}s. AI results are separate from Business Logic threshold alerts.
@@ -90,22 +91,37 @@ export function AIAnalysisPanel({
         <div><dt>Without baseline</dt><dd>{withoutBaseline}</dd></div>
       </dl>
 
+      <div className="analysis-subsection">
+        <h3>Hourly profile</h3>
+        {ai.ai_analysis_mode === "retrospective_batch"
+          ? <HourlyProfileChart profiles={ai.hourly_profile} />
+          : <p className="notice">Not evaluated in live causal mode. Retrospective profiles must not be presented as real-time predictions.</p>}
+      </div>
+
       <h3>AI findings</h3>
-      {!findings.length && <p className="empty">No AI findings were returned for the analysed hourly observations.</p>}
+      {!findings.length && <p className="empty">No AI findings were returned for the analysed hourly observations. This does not imply that unavailable observations are normal.</p>}
       {!!findings.length && (
         <ul className="list" aria-live="polite">
           {findings.slice(0, 24).map(finding => (
             <li key={finding.finding_id} className="card">
               <div>
-                <strong>{finding.finding_type} · {finding.timestamp.slice(0, 19)} · {finding.energy_kwh.toFixed(3)} kWh</strong>
+                <strong>{humanizeLabel(finding.finding_type)} · {finding.timestamp.slice(0, 19)} · {finding.energy_kwh.toFixed(3)} kWh</strong>
                 <p>Meter {finding.meter_id} · hourly AI evidence</p>
               </div>
-              <small>{finding.finding_id}</small>
+              <details className="technical-detail">
+                <summary>Evidence ID</summary>
+                <code>{finding.finding_id}</code>
+              </details>
             </li>
           ))}
         </ul>
       )}
-      <p className="sub">Result identity: {ai.result_id}</p>
+      {findings.length > 24 && <p className="sub">Showing 24 of {findings.length} findings. Use the Alerts page for the complete filtered finding list.</p>}
+      <details className="technical-detail result-identity" open={preferences.technicalDetails}>
+        <summary>Technical result details</summary>
+        <p>Result identity: <code>{ai.result_id}</code></p>
+        <p>AI status: <code>{result.ai_status}</code> · source readings: {ai.source_reading_count} · source interval: {ai.source_interval_seconds}s</p>
+      </details>
     </section>
   );
 }

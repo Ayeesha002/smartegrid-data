@@ -1,6 +1,8 @@
 import type { AnalysisResponse, MeterAnalysisResult } from "../types";
+import { humanizeLabel } from "../analytics/presentation";
 import { AnalyticsMetric } from "./AnalyticsMetric";
 import { AnalyticsStatePanel } from "./AnalyticsStatePanel";
+import { MetricCard, MetricCardGrid } from "./MetricCard";
 
 function statusLabel(status: MeterAnalysisResult["analysis_status"]): string {
   switch (status) {
@@ -12,7 +14,7 @@ function statusLabel(status: MeterAnalysisResult["analysis_status"]): string {
 }
 
 function contextLabel(status: MeterAnalysisResult["cost_status"]): string {
-  return status.replace(/_/g, " ");
+  return humanizeLabel(status);
 }
 
 export function BusinessAnalysisPanel({
@@ -57,16 +59,16 @@ export function BusinessAnalysisPanel({
         Source coverage: {result.source_coverage_seconds}s ({coveragePercent}% of requested range); analyzed coverage: {result.analyzed_coverage_seconds}s.
         {result.incomplete_window_count > 0 && ` ${result.incomplete_window_count} incomplete window(s) were identified.`}
       </p>
-      <dl className="metric-grid">
-        <div><dt>Energy</dt><dd><AnalyticsMetric value={result.energy.total_energy_kwh} suffix=" kWh" /></dd></div>
-        <div><dt>Solar generation</dt><dd><AnalyticsMetric value={result.energy.solar_generation_kwh} suffix=" kWh" /></dd></div>
-        <div><dt>Grid import</dt><dd><AnalyticsMetric value={result.energy.grid_import_kwh} suffix=" kWh" /></dd></div>
-        <div><dt>Grid export</dt><dd><AnalyticsMetric value={result.energy.grid_export_kwh} suffix=" kWh" /></dd></div>
-        <div><dt>Cost</dt><dd>{result.cost ? <AnalyticsMetric value={result.cost.net_cost_eur} suffix=" EUR" /> : `Unavailable (${contextLabel(result.cost_status)})`}</dd></div>
-        <div><dt>Carbon</dt><dd>{result.carbon ? <AnalyticsMetric value={result.carbon.carbon_emissions_kg_co2e} suffix=" kg CO₂e" /> : `Unavailable (${contextLabel(result.carbon_status)})`}</dd></div>
-        <div><dt>Threshold alerts</dt><dd>{result.alerts.length}</dd></div>
-        <div><dt>Measurement interval</dt><dd>{result.measurement_interval_seconds === null ? "Mixed / unavailable" : `${result.measurement_interval_seconds}s`}</dd></div>
-      </dl>
+      <MetricCardGrid className="analysis-metrics">
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Energy consumption" value={<AnalyticsMetric value={result.energy.total_energy_kwh} suffix=" kWh" />} detail="Sum of energy quantities in the selected window." tone="energy" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Solar generation" value={<AnalyticsMetric value={result.energy.solar_generation_kwh} suffix=" kWh" />} detail="Energy quantity, not power." tone="energy" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Grid import" value={<AnalyticsMetric value={result.energy.grid_import_kwh} suffix=" kWh" />} detail="Imported energy in this analysis window." tone="telemetry" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Grid export" value={<AnalyticsMetric value={result.energy.grid_export_kwh} suffix=" kWh" />} detail="Exported energy in this analysis window." tone="telemetry" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Cost" value={result.cost ? <AnalyticsMetric value={result.cost.net_cost_eur} suffix=" EUR" /> : "Unavailable"} detail={result.cost ? "Backend-provided tariff result." : `Unavailable: ${contextLabel(result.cost_status)}.`} tone="neutral" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Emissions" value={result.carbon ? <AnalyticsMetric value={result.carbon.carbon_emissions_kg_co2e} suffix=" kg CO₂e" /> : "Unavailable"} detail={result.carbon ? "Backend-provided carbon result." : `Unavailable: ${contextLabel(result.carbon_status)}.`} tone="neutral" />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Threshold alerts" value={result.alerts.length} detail="Business Logic alerts only; AI findings are separate." tone={result.alerts.length ? "warning" : "neutral"} />
+        <MetricCard scope={`Meter ${result.meter_id}`} label="Measurement interval" value={result.measurement_interval_seconds === null ? "Mixed / unavailable" : `${result.measurement_interval_seconds}s`} detail="Persisted source metadata; not inferred from timestamp spacing." tone="neutral" />
+      </MetricCardGrid>
     </section>
   );
 }

@@ -1,3 +1,5 @@
+import type { AIAnalysisMode } from "../types";
+
 export type AnalyticsUnavailableReason =
   | "backend-contract-pending"
   | "tariff-context-unavailable"
@@ -24,4 +26,21 @@ export function analyticsStateLabel<T>(state: AnalyticsViewState<T>): string {
     case "error": return state.detail;
     case "available": return "Available";
   }
+}
+
+export function humanizeLabel(value: string): string {
+  return value
+    .replace(/^(business_logic_threshold|ai_engine)_?/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, character => character.toUpperCase());
+}
+
+export function analysisModeLabel(mode: AIAnalysisMode | null | undefined): string {
+  if (mode === "retrospective_batch") return "Retrospective analysis";
+  if (mode === "live_causal") return "Live causal analysis";
+  return "Business Logic analysis";
+}
+
+export function scopeLabel(meterIds: string[], meterId?: string): string {
+  return meterId ? `Meter ${meterId}` : `${meterIds.length} monitored meter${meterIds.length === 1 ? "" : "s"}`;
 }
