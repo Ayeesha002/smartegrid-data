@@ -29,6 +29,7 @@ Use `VITE_DATA_SOURCE=backend` or the backward-compatible `VITE_DATA_SOURCE=ws` 
 - bounded, paginated `GET /api/v1/readings` queries per meter
 - `GET /api/v1/summary`
 - typed `POST /api/v1/analysis` Business Logic results and threshold alerts
+- typed `POST /api/v1/reports` PDF energy summaries and CSV telemetry exports
 - `WS /ws/live` with `{ "type": "telemetry.updated", "version": "1.0", "data": [...] }` messages
 
 The WebSocket client validates the envelope, merges readings by meter and timestamp, ignores older REST snapshots, and reconnects with bounded exponential backoff. A reconnect or initial backend load triggers a bounded REST recovery sync for the configured visualization horizon. Summary requests refresh every five seconds using the server-side summary for the observed timestamp window; chart history is never used to replace aggregate metrics. Requests are cancellable and stale syncs cannot replace newer readings.
@@ -56,7 +57,7 @@ The replay server implements the WebSocket envelope only; backend REST endpoints
 - `src/ux/` – browser-only demo rules, settings, report export, and local storage
 - `docs/frontend-analytics-integration.md` – frontend/backend analytical contract requirements
 
-Backend mode now displays the documented Business Logic analysis and read-only threshold alerts. AI anomalies, AI alerts, recommendations, and report downloads remain unavailable because their backend contracts are not published. CSV/demo mode retains its browser-local alerts, reports, recommendations, and settings. Backend analytical fields such as cost and emissions remain unavailable when the API returns `null`; the UI does not invent replacement values.
+Backend mode now displays the documented Business Logic analysis, read-only threshold alerts, and bounded PDF/CSV reports. AI anomalies, AI alerts, and recommendations remain available through the typed analysis response; they are not included in report downloads. CSV/demo mode retains its browser-local alerts, reports, recommendations, and settings. Backend analytical fields such as cost and emissions remain unavailable when the API returns `null`; the UI does not invent replacement values.
 
 After a backend reconnect, the frontend resets its in-memory readings when the recovery snapshot is empty or older than the observed session. Without a backend session identifier, a restart that happens to replay an indistinguishable timestamp range cannot be detected perfectly.
 
