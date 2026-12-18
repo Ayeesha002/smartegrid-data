@@ -1,5 +1,6 @@
 import type { EnergySummary, Reading } from "../types";
-import { addMinutesNaive, apiTimestamp, compareTimestamps } from "../utils/time";
+import { addSecondsNaive, apiTimestamp, compareTimestamps, exclusiveUpperBound } from "../utils/time";
+import { DEFAULT_HISTORY_HORIZON_MS } from "./state";
 
 export const SUMMARY_REFRESH_MS = 5_000;
 
@@ -26,6 +27,7 @@ const defaultTimer: SummaryTimer = {
 export function extendObservedRange(
   current: ObservedRange | undefined,
   readings: Reading[],
+  horizonMs?: number,
 ): ObservedRange | undefined {
   let next = current ? { ...current } : undefined;
 
@@ -39,15 +41,23 @@ export function extendObservedRange(
     if (compareTimestamps(reading.timestamp, next.latest) > 0) next.latest = reading.timestamp;
   }
 
+  if (next && horizonMs !== undefined && horizonMs > 0 && Number.isFinite(horizonMs)) {
+    // Calendar arithmetic is delegated to the timestamp helper so no
+    // timezone is assigned to the source measurement.
+    const cutoff = addSecondsNaive(next.latest, -horizonMs / 1000);
+    if (compareTimestamps(next.start, cutoff) < 0) next.start = cutoff;
+  }
+
   return next;
 }
 
 export function summaryRequestRange(observed: ObservedRange): SummaryRequestRange {
   return {
     start: apiTimestamp(observed.start),
-    // The backend's end bound is exclusive. Advance one measurement interval
-    // on the simulated timeline so the newest reading is included.
-    end: addMinutesNaive(observed.latest, 15),
+    // The backend's end bound is exclusive. Advance one second, matching the
+    // current API timestamp precision, to include the latest timestamp only.
+    // This does not claim coverage of that measurement's physical interval.
+    end: exclusiveUpperBound(observed.latest),
   };
 }
 
@@ -56,8 +66,8 @@ export function summaryRequestIsStale(
   requested: SummaryRequestRange,
 ): boolean {
   const current = summaryRequestRange(observed);
-  return compareTimestamps(current.start, requested.start) < 0
-    || compareTimestamps(current.end, requested.end) > 0;
+  return compareTimestamps(current.start, requested.start) !== 0
+    || compareTimestamps(current.end, requested.end) !== 0;
 }
 
 export function backendSnapshotRequiresReset(
@@ -104,11 +114,12 @@ export class SummaryRefreshCoordinator {
     private readonly onSummary: (summary: EnergySummary) => void,
     private readonly onError: (error: unknown) => void,
     private readonly timer: SummaryTimer = defaultTimer,
+    private readonly horizonMs = DEFAULT_HISTORY_HORIZON_MS,
   ) {}
 
   observe(readings: Reading[]): void {
     if (this.stopped || readings.length === 0) return;
-    this.observed = extendObservedRange(this.observed, readings);
+    this.observed = extendObservedRange(this.observed, readings, this.horizonMs);
   }
 
   getObservedRange(): ObservedRange | undefined {

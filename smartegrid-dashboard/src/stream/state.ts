@@ -1,8 +1,31 @@
 import type { Reading } from "../types";
-import { addMinutesNaive, apiTimestamp, comparableTimestamp, compareTimestamps } from "../utils/time";
+import {
+  addSecondsNaive,
+  apiTimestamp,
+  comparableTimestamp,
+  compareTimestamps,
+  exclusiveUpperBound,
+} from "../utils/time";
 
 export type LatestByMeter = Record<string, Reading>;
 export type HistoryByMeter = Record<string, Reading[]>;
+
+export const DEFAULT_HISTORY_HORIZON_HOURS = 24;
+export const DEFAULT_HISTORY_HORIZON_MS = DEFAULT_HISTORY_HORIZON_HOURS * 60 * 60 * 1000;
+
+export interface HistoryRetentionOptions {
+  horizonMs?: number;
+}
+
+export function parseHistoryHorizonHours(value: string | undefined): number {
+  if (value === undefined || value.trim() === "") return DEFAULT_HISTORY_HORIZON_HOURS;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_HISTORY_HORIZON_HOURS;
+}
+
+function optionalValue<T>(incoming: T | null | undefined, existing: T | null | undefined): T | null | undefined {
+  return incoming === undefined ? existing : incoming;
+}
 
 function mergeSameTimestamp(existing: Reading, incoming: Reading): Reading {
   const merged = { ...existing, ...incoming };
@@ -13,6 +36,22 @@ function mergeSameTimestamp(existing: Reading, incoming: Reading): Reading {
     grid_emissions_kg_co2e: incoming.grid_emissions_kg_co2e ?? existing.grid_emissions_kg_co2e,
     anomaly: incoming.anomaly ?? existing.anomaly,
     anomaly_type: incoming.anomaly_type ?? existing.anomaly_type,
+    building_id: incoming.building_id ?? existing.building_id,
+    voltage_v: optionalValue(incoming.voltage_v, existing.voltage_v),
+    current_a: optionalValue(incoming.current_a, existing.current_a),
+    power_factor: optionalValue(incoming.power_factor, existing.power_factor),
+    occupancy: optionalValue(incoming.occupancy, existing.occupancy),
+    temperature_c: optionalValue(incoming.temperature_c, existing.temperature_c),
+    tariff_rate_eur_per_kwh: optionalValue(incoming.tariff_rate_eur_per_kwh, existing.tariff_rate_eur_per_kwh),
+    battery_charge_kwh: optionalValue(incoming.battery_charge_kwh, existing.battery_charge_kwh),
+    battery_discharge_kwh: optionalValue(incoming.battery_discharge_kwh, existing.battery_discharge_kwh),
+    battery_soc_kwh: optionalValue(incoming.battery_soc_kwh, existing.battery_soc_kwh),
+    grid_import_kwh: optionalValue(incoming.grid_import_kwh, existing.grid_import_kwh),
+    grid_export_kwh: optionalValue(incoming.grid_export_kwh, existing.grid_export_kwh),
+    measurement_interval_seconds: optionalValue(
+      incoming.measurement_interval_seconds,
+      existing.measurement_interval_seconds,
+    ),
   };
 }
 
@@ -40,10 +79,11 @@ export function mergeLatest(
 export function mergeHistory(
   current: HistoryByMeter,
   incoming: Reading[],
-  windowSize = 96,
+  options: HistoryRetentionOptions = {},
 ): HistoryByMeter {
   const next: HistoryByMeter = { ...current };
   const grouped = new Map<string, Reading[]>();
+  const horizonMs = options.horizonMs ?? DEFAULT_HISTORY_HORIZON_MS;
 
   for (const reading of incoming) {
     const values = grouped.get(reading.meter_id) ?? [];
@@ -65,7 +105,14 @@ export function mergeHistory(
     const ordered = [...byTimestamp.values()].sort((left, right) =>
       compareTimestamps(left.timestamp, right.timestamp),
     );
-    next[meterId] = windowSize > 0 ? ordered.slice(-windowSize) : ordered;
+    if (horizonMs <= 0 || !Number.isFinite(horizonMs)) {
+      next[meterId] = ordered;
+      continue;
+    }
+
+    const latest = ordered[ordered.length - 1];
+    const cutoff = addSecondsNaive(latest.timestamp, -horizonMs / 1000);
+    next[meterId] = ordered.filter(reading => compareTimestamps(reading.timestamp, cutoff) >= 0);
   }
 
   return next;
@@ -78,6 +125,6 @@ export function readingRange(readings: Reading[]): { start: string; end: string 
     compareTimestamps(left.timestamp, right.timestamp),
   );
   const start = apiTimestamp(ordered[0].timestamp);
-  const end = addMinutesNaive(ordered[ordered.length - 1].timestamp, 15);
+  const end = exclusiveUpperBound(ordered[ordered.length - 1].timestamp);
   return { start, end };
 }

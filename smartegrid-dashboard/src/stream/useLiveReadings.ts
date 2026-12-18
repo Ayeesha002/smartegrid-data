@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  fetchAllHistoricalReadings,
+  fetchBoundedHistoricalReadings,
   fetchEnergySummary,
   fetchHealth,
   fetchLatestReadings,
@@ -11,16 +11,25 @@ import {
 import type { EnergySummary, HealthResponse, Meter, Reading } from "../types";
 import { CsvReplaySource, WebSocketSource, type ReadingSource, type SourceStatus } from "./sources";
 import { dataSourceMode } from "./mode";
-import { mergeHistory, mergeLatest, type HistoryByMeter, type LatestByMeter } from "./state";
+import {
+  DEFAULT_HISTORY_HORIZON_MS,
+  mergeHistory,
+  mergeLatest,
+  parseHistoryHorizonHours,
+  type HistoryByMeter,
+  type LatestByMeter,
+} from "./state";
 import {
   backendSnapshotRequiresReset,
   SummaryRefreshCoordinator,
   type ObservedRange,
 } from "./summary";
+import { historicalWindowsForLatest } from "./history";
 import { comparableTimestamp } from "../utils/time";
 
-const WINDOW = 96; // keep the dashboard's rolling 24 h window per meter
 const MODE = dataSourceMode(import.meta.env.VITE_DATA_SOURCE);
+const HISTORY_HORIZON_HOURS = parseHistoryHorizonHours(import.meta.env.VITE_HISTORY_HORIZON_HOURS);
+const HISTORY_HORIZON_MS = HISTORY_HORIZON_HOURS * 60 * 60 * 1000 || DEFAULT_HISTORY_HORIZON_MS;
 
 export interface LiveReadingsState {
   mode: typeof MODE;
@@ -36,6 +45,7 @@ export interface LiveReadingsState {
   combinedLatestPower: number;
   latestTimestamp?: string;
   latestSynchronized: boolean;
+  historyHorizonHours: number;
   togglePause: () => void;
   setSpeed: (ms: number) => void;
 }
@@ -56,6 +66,17 @@ function shouldResetBackendState(
   recovery: boolean,
 ): boolean {
   return recovery && backendSnapshotRequiresReset(current, restReadings);
+}
+
+async function fetchHistoryForLatest(
+  latest: Reading[],
+  horizonHours: number,
+  signal: AbortSignal,
+): Promise<Reading[]> {
+  const windows = await Promise.all(historicalWindowsForLatest(latest, horizonHours).map(window => (
+    fetchBoundedHistoricalReadings(window, signal)
+  )));
+  return windows.flat();
 }
 
 export function useLiveReadings(): LiveReadingsState {
@@ -92,7 +113,7 @@ export function useLiveReadings(): LiveReadingsState {
     }
     summaryCoordinatorRef.current?.observe(readings);
     setLatestByMeter(current => mergeLatest(current, readings));
-    setHistory(current => mergeHistory(current, readings, WINDOW));
+    setHistory(current => mergeHistory(current, readings, { horizonMs: HISTORY_HORIZON_MS }));
   };
 
   const clearBackendState = () => {
@@ -116,12 +137,18 @@ export function useLiveReadings(): LiveReadingsState {
     syncContextRef.current = context;
     setError(undefined);
 
-    const [healthResult, metersResult, latestResult, historyResult] = await Promise.allSettled([
+    const [healthResult, metersResult, latestResult] = await Promise.allSettled([
       fetchHealth(controller.signal),
       fetchMeters(controller.signal),
       fetchLatestReadings(controller.signal),
-      fetchAllHistoricalReadings({}, controller.signal),
     ]);
+
+    let historyResult: PromiseSettledResult<Reading[]> | undefined;
+    if (latestResult.status === "fulfilled") {
+      historyResult = (await Promise.allSettled([
+        fetchHistoryForLatest(latestResult.value.data, HISTORY_HORIZON_HOURS, controller.signal),
+      ]))[0];
+    }
 
     if (
       !mountedRef.current
@@ -138,8 +165,8 @@ export function useLiveReadings(): LiveReadingsState {
     else if (!isRequestCancelled(metersResult.reason)) failures.push(errorMessage(metersResult.reason));
 
     const restLatest = latestResult.status === "fulfilled" ? latestResult.value.data : [];
-    const restHistory = historyResult.status === "fulfilled" ? historyResult.value : [];
-    const restSnapshotComplete = latestResult.status === "fulfilled" && historyResult.status === "fulfilled";
+    const restHistory = historyResult?.status === "fulfilled" ? historyResult.value : [];
+    const restSnapshotComplete = latestResult.status === "fulfilled" && historyResult?.status === "fulfilled";
     const reset = restSnapshotComplete && shouldResetBackendState(
       summaryCoordinatorRef.current?.getObservedRange(),
       [...restLatest, ...restHistory],
@@ -149,8 +176,10 @@ export function useLiveReadings(): LiveReadingsState {
     if (reset) clearBackendState();
     if (latestResult.status === "fulfilled") applyReadings(restLatest, "rest");
     else if (!isRequestCancelled(latestResult.reason)) failures.push(errorMessage(latestResult.reason));
-    if (historyResult.status === "fulfilled") applyReadings(restHistory, "rest");
-    else if (!isRequestCancelled(historyResult.reason)) failures.push(errorMessage(historyResult.reason));
+    if (historyResult?.status === "fulfilled") applyReadings(restHistory, "rest");
+    else if (historyResult?.status === "rejected" && !isRequestCancelled(historyResult.reason)) {
+      failures.push(errorMessage(historyResult.reason));
+    }
 
     // If the backend restarted while the recovery request was in flight, keep
     // telemetry events received during that request after clearing old state.
@@ -217,6 +246,8 @@ export function useLiveReadings(): LiveReadingsState {
         summaryError => {
           if (!cancelled) setError(errorMessage(summaryError));
         },
+        undefined,
+        HISTORY_HORIZON_MS,
       );
       summaryCoordinatorRef.current = coordinator;
       coordinator.start();
@@ -289,6 +320,7 @@ export function useLiveReadings(): LiveReadingsState {
     combinedLatestPower: latest.reduce((total, reading) => total + reading.power_w, 0),
     latestTimestamp,
     latestSynchronized,
+    historyHorizonHours: HISTORY_HORIZON_HOURS,
     togglePause,
     setSpeed,
   };

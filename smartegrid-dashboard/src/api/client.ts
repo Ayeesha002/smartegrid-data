@@ -16,6 +16,17 @@ import type {
   ReadingsResponse,
 } from "../types";
 import { apiTimestamp } from "../utils/time";
+import {
+  collectBoundedPages,
+  type HistoricalPaginationOptions,
+} from "./pagination";
+
+export {
+  DEFAULT_HISTORICAL_MAX_PAGES,
+  DEFAULT_HISTORICAL_MAX_READINGS,
+  DEFAULT_HISTORICAL_PAGE_SIZE,
+} from "./pagination";
+export type { HistoricalPaginationOptions } from "./pagination";
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api/v1"
@@ -126,21 +137,23 @@ export async function fetchAllHistoricalReadings(
   query: Omit<HistoricalQuery, "limit" | "offset"> = {},
   signal?: AbortSignal,
 ): Promise<Reading[]> {
-  const readings: Reading[] = [];
-  const limit = 1000;
-  let offset = 0;
-  let pageNumber = 0;
+  return fetchBoundedHistoricalReadings(query, signal);
+}
 
-  while (true) {
-    const page = await fetchHistoricalReadings({ ...query, limit, offset }, signal);
-    readings.push(...page.data);
-
-    if (page.data.length < page.limit) return readings;
-
-    offset += page.limit;
-    pageNumber += 1;
-    if (pageNumber > 1000) throw new Error("Historical reading pagination exceeded the safety limit");
-  }
+/**
+ * Fetch a bounded, filtered history window. A full page at the configured
+ * safety limit is treated as incomplete rather than silently being presented
+ * as a complete history.
+ */
+export async function fetchBoundedHistoricalReadings(
+  query: Omit<HistoricalQuery, "limit" | "offset"> = {},
+  signal?: AbortSignal,
+  options: HistoricalPaginationOptions = {},
+): Promise<Reading[]> {
+  return collectBoundedPages(
+    (offset, limit) => fetchHistoricalReadings({ ...query, limit, offset }, signal),
+    options,
+  );
 }
 
 export async function fetchEnergySummary(

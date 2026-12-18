@@ -1,4 +1,5 @@
 import type { Reading } from "../types";
+import { naiveDayOfWeek } from "../utils/time";
 
 export type BuildingType = "Home" | "Office";
 export type Role = "administrator" | "facility_manager" | "residential";
@@ -23,7 +24,7 @@ export const DEFAULTS: Settings = {
   useMeterFlags: true,
 };
 
-const isWeekend = (ts: string) => { const d = new Date(`${ts.slice(0, 10)}T12:00:00`).getDay(); return d === 0 || d === 6; };
+const isWeekend = (ts: string) => { const d = naiveDayOfWeek(ts); return d === 0 || d === 6; };
 const inWindow = (ts: string, start: string, end: string) => { const t = ts.slice(11, 16); return t >= start && t < end; };
 export const typeOf = (r: Reading): BuildingType => (r.building_type === "Office" ? "Office" : "Home");
 

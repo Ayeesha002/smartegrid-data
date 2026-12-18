@@ -13,11 +13,15 @@
   "include": [
     "../src/types.ts",
     "../src/utils/time.ts",
+    "../src/utils/interval.ts",
     "../src/api/validation.ts",
+    "../src/api/pagination.ts",
+    "../src/analytics/presentation.ts",
     "../src/stream/mode.ts",
     "../src/stream/protocol.ts",
     "../src/stream/reconnect.ts",
     "../src/stream/state.ts",
+    "../src/stream/history.ts",
     "../src/stream/summary.ts",
     "./integration.test.ts"
   ]

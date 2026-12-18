@@ -5,7 +5,7 @@ import { Alerts } from "./pages/Alerts";
 import { Settings } from "./pages/Settings";
 import { Reports } from "./pages/Reports";
 import { Recommendations } from "./pages/Recommendations";
-import { UnavailablePanel } from "./components/UnavailablePanel";
+import { AnalyticsStatePanel } from "./components/AnalyticsStatePanel";
 import { addBatch, type Alert, type AlertState } from "./ux/alerts";
 import { DEFAULTS, price, type Role, type Settings as AppSettings } from "./ux/settings";
 import { useStored } from "./ux/storage";
@@ -78,14 +78,32 @@ export default function App() {
       {page === "live" && <Dashboard {...priced} />}
       {page === "alerts" && (live.mode === "csv"
         ? <Alerts alerts={alerts} setState={setState} clear={() => setAlerts([])} />
-        : <UnavailablePanel title="Alerts are not available in backend mode" detail="The current backend contract does not expose an alert feed. Backend anomaly fields remain available on readings when the server provides them." />)}
+        : <AnalyticsStatePanel title="Alerts" state={{
+          status: "unavailable",
+          reason: "backend-contract-pending",
+          detail: "The current backend contract does not expose an alert feed. Threshold alerts and AI anomalies will remain separate when analytical contracts are available.",
+        }} />)}
       {page === "reports" && (live.mode === "csv"
         ? <Reports settings={settings} />
-        : <UnavailablePanel title="Reports are not available in backend mode" detail="The current backend contract provides readings and a summary endpoint, but not the report-specific analytical fields used by this screen." />)}
+        : <AnalyticsStatePanel title="Reports" state={{
+          status: "unavailable",
+          reason: "backend-contract-pending",
+          detail: "The current backend contract provides telemetry and summaries, but does not yet document report generation or download fields.",
+        }} />)}
       {page === "recommendations" && (live.mode === "csv"
         ? <Recommendations settings={settings} />
-        : <UnavailablePanel title="Recommendations are not available in backend mode" detail="The recommendations endpoint is not part of the current backend contract, so no browser-generated recommendations are shown for live backend data." />)}
-      {page === "settings" && <Settings settings={settings} save={setSettings} canEdit={role === "administrator"} />}
+        : <AnalyticsStatePanel title="Recommendations" state={{
+          status: "unavailable",
+          reason: "backend-contract-pending",
+          detail: "The recommendations endpoint is not part of the current backend contract, so no browser-generated recommendations are shown for live backend data.",
+        }} />)}
+      {page === "settings" && (live.mode === "csv"
+        ? <Settings settings={settings} save={setSettings} canEdit={role === "administrator"} />
+        : <AnalyticsStatePanel title="Settings" state={{
+          status: "unavailable",
+          reason: "backend-contract-pending",
+          detail: "Backend settings and authorization are not part of the current contract. CSV/demo settings remain available only in CSV mode.",
+        }} />)}
     </main>
   );
 }

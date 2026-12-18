@@ -51,6 +51,21 @@ function nullableNumber(value: unknown, field: string): number | null {
   return numberValue(value, field);
 }
 
+function optionalString(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  return stringValue(value, field);
+}
+
+function optionalNumber(value: unknown, field: string): number | null | undefined {
+  if (value === undefined) return undefined;
+  return nullableNumber(value, field);
+}
+
+function optionalOccupancy(value: unknown): number | boolean | null | undefined {
+  if (value === undefined || value === null || typeof value === "boolean") return value;
+  return numberValue(value, "occupancy");
+}
+
 function countValue(value: unknown, field: string): number {
   const count = numberValue(value, field);
   if (!Number.isInteger(count) || count < 0) {
@@ -94,6 +109,22 @@ export function parseReading(value: unknown): Reading {
     grid_emissions_kg_co2e: nullableNumber(item.grid_emissions_kg_co2e, "grid_emissions_kg_co2e"),
     anomaly,
     anomaly_type: nullableString(item.anomaly_type, "anomaly_type"),
+    building_id: optionalString(item.building_id, "building_id"),
+    voltage_v: optionalNumber(item.voltage_v, "voltage_v"),
+    current_a: optionalNumber(item.current_a, "current_a"),
+    power_factor: optionalNumber(item.power_factor, "power_factor"),
+    occupancy: optionalOccupancy(item.occupancy),
+    temperature_c: optionalNumber(item.temperature_c, "temperature_c"),
+    tariff_rate_eur_per_kwh: optionalNumber(item.tariff_rate_eur_per_kwh, "tariff_rate_eur_per_kwh"),
+    battery_charge_kwh: optionalNumber(item.battery_charge_kwh, "battery_charge_kwh"),
+    battery_discharge_kwh: optionalNumber(item.battery_discharge_kwh, "battery_discharge_kwh"),
+    battery_soc_kwh: optionalNumber(item.battery_soc_kwh, "battery_soc_kwh"),
+    grid_import_kwh: optionalNumber(item.grid_import_kwh, "grid_import_kwh"),
+    grid_export_kwh: optionalNumber(item.grid_export_kwh, "grid_export_kwh"),
+    measurement_interval_seconds: optionalNumber(
+      item.measurement_interval_seconds,
+      "measurement_interval_seconds",
+    ),
   };
 }
 

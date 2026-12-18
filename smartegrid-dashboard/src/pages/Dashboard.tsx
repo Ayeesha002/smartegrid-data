@@ -3,6 +3,7 @@ import { fetchMeter, isRequestCancelled } from "../api/client";
 import { useLiveReadings } from "../stream/useLiveReadings";
 import { LiveUsageChart } from "../components/LiveUsageChart";
 import { MeterLoadBars } from "../components/MeterLoadBars";
+import { AnalyticsMetric } from "../components/AnalyticsMetric";
 
 const band = { off_peak: "Off-peak", peak: "Peak", weekend: "Weekend" } as Record<string, string>;
 
@@ -10,7 +11,7 @@ type Live = ReturnType<typeof useLiveReadings>;
 
 // Stage 5A live view. The stream itself now lives in App so alerts keep arriving on every page.
 export function Dashboard(live: Live) {
-  const { history, latest, paused, togglePause, setSpeed } = live;
+  const { history, latest, paused, togglePause, setSpeed, historyHorizonHours } = live;
   const [meter, setMeter] = useState("M001");
   const activeMeter = latest.some(reading => reading.meter_id === meter) ? meter : latest[0]?.meter_id ?? meter;
   const series = history[activeMeter] ?? [];
@@ -50,10 +51,11 @@ export function Dashboard(live: Live) {
 
   const summary = live.summary;
   const isBackend = live.mode === "backend";
-  const metric = (value: number | null | undefined, suffix = "") => value === null || value === undefined ? "Unavailable" : `${value.toFixed(2)}${suffix}`;
   const tariff = now.tariff_band ? band[now.tariff_band] ?? now.tariff_band : "Unavailable";
   const combinedLabel = live.latestSynchronized ? "Combined now" : "Combined observed";
-  const observedPeriod = isBackend && summary ? `${summary.start.slice(0, 10)} to ${summary.end.slice(0, 10)}` : undefined;
+  const observedPeriod = isBackend && summary
+    ? `${summary.start.slice(0, 16)} to ${summary.end.slice(0, 16)} (timestamp window)`
+    : undefined;
   const hasTariffData = series.some(reading => reading.tariff_band !== null);
   const hasAnomalyData = series.some(reading => reading.anomaly !== null || reading.anomaly_type !== null);
   return (
@@ -69,7 +71,7 @@ export function Dashboard(live: Live) {
             <button onClick={() => setSpeed(150)}>Fast</button>
           </>}
         </div>
-        <span className="controls-note">{isBackend ? (live.latestSynchronized ? "Live backend stream · meters synchronized" : "Live backend stream · waiting for a synchronized meter tick") : "Replay controls · 1 s = 15 min"}</span>
+        <span className="controls-note">{isBackend ? (live.latestSynchronized ? "Live backend stream · meters synchronized" : "Live backend stream · waiting for a synchronized meter tick") : "Replay cadence is independent of measurement timestamps"}</span>
       </div>
 
       <section className="meter">
@@ -78,18 +80,18 @@ export function Dashboard(live: Live) {
           <div><dt>Time</dt><dd>{now.timestamp.slice(0, 16)}</dd></div>
           <div><dt>Tariff</dt><dd className={now.tariff_band ?? undefined}>{tariff}</dd></div>
           <div><dt>{combinedLabel}</dt><dd>{(live.combinedLatestPower / 1000).toFixed(2)} kW</dd></div>
-          <div><dt>{isBackend ? "Total observed" : "Today"}</dt><dd>{isBackend ? metric(summary?.total_energy_kwh, " kWh") : `${day.kwh.toFixed(2)} kWh`}</dd></div>
-          <div><dt>{isBackend ? "Average meter-time" : "Average sample"}</dt><dd>{isBackend ? metric(summary?.average_power_w, " W") : metric(day.averageW, " W")}</dd></div>
-          <div><dt>{isBackend ? "Highest meter" : "Peak sample"}</dt><dd>{isBackend ? metric(summary?.peak_power_w, " W") : metric(day.peakW, " W")}</dd></div>
-          <div><dt>{isBackend ? "Solar generated" : "Solar today"}</dt><dd>{isBackend ? metric(summary?.total_solar_generation_kwh, " kWh") : `${day.solar.toFixed(2)} kWh`}</dd></div>
-          <div><dt>{isBackend ? "Total cost" : "Cost today"}</dt><dd>{isBackend ? metric(summary?.total_cost_eur, " EUR") : `€${day.eur.toFixed(2)}`}</dd></div>
-          <div><dt>{isBackend ? "Total CO₂" : "CO₂ today"}</dt><dd>{isBackend ? metric(summary?.total_emissions_kg_co2e, " kg") : `${day.co2.toFixed(2)} kg`}</dd></div>
-          <div><dt>{isBackend ? "Flagged" : "Spikes today"}</dt><dd className={isBackend ? "metric-unavailable" : day.spikes ? "alert" : ""}>{isBackend ? metric(summary?.anomaly_count) : day.spikes}</dd></div>
+          <div><dt>{isBackend ? "API window energy" : "Today"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.total_energy_kwh} suffix=" kWh" /> : `${day.kwh.toFixed(2)} kWh`}</dd></div>
+          <div><dt>{isBackend ? "API window average" : "Average sample"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.average_power_w} suffix=" W" /> : <AnalyticsMetric value={day.averageW} suffix=" W" />}</dd></div>
+          <div><dt>{isBackend ? "API window peak" : "Peak sample"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.peak_power_w} suffix=" W" /> : <AnalyticsMetric value={day.peakW} suffix=" W" />}</dd></div>
+          <div><dt>{isBackend ? "API window solar" : "Solar today"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.total_solar_generation_kwh} suffix=" kWh" /> : `${day.solar.toFixed(2)} kWh`}</dd></div>
+          <div><dt>{isBackend ? "API window cost" : "Cost today"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.total_cost_eur} suffix=" EUR" /> : `€${day.eur.toFixed(2)}`}</dd></div>
+          <div><dt>{isBackend ? "API window CO₂" : "CO₂ today"}</dt><dd>{isBackend ? <AnalyticsMetric value={summary?.total_emissions_kg_co2e} suffix=" kg" /> : `${day.co2.toFixed(2)} kg`}</dd></div>
+          <div><dt>{isBackend ? "Flagged" : "Spikes today"}</dt><dd className={isBackend ? "metric-unavailable" : day.spikes ? "alert" : ""}>{isBackend ? <AnalyticsMetric value={summary?.anomaly_count} precision={0} /> : day.spikes}</dd></div>
         </dl>
       </section>
 
       <section className="panel">
-        <h2>{meterName ? `${activeMeter} — ${meterName}` : activeMeter} — last 24 hours</h2>
+        <h2>{meterName ? `${activeMeter} — ${meterName}` : activeMeter} — last {historyHorizonHours} hours</h2>
         <p className="legend">
           <i className="l-live" /> Power
           {hasTariffData && <><i className="l-peak" /> Peak tariff</>}
