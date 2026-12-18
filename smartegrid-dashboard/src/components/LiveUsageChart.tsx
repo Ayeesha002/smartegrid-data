@@ -14,6 +14,25 @@ interface ChartRow {
   gap: boolean;
 }
 
+const tooltipContentStyle = {
+  backgroundColor: "var(--surface-strong)",
+  border: "1px solid var(--grid)",
+  borderRadius: "8px",
+  boxShadow: "0 10px 24px rgb(0 0 0 / 28%)",
+  color: "var(--ink)",
+};
+
+const tooltipLabelStyle = {
+  color: "var(--ink)",
+  fontWeight: 600,
+  marginBottom: "4px",
+};
+
+const tooltipItemStyle = {
+  color: "var(--ink)",
+  padding: "2px 0",
+};
+
 // Timestamp-based power curve for one meter. A known source interval lets the
 // chart break the line across missing observations; no synthetic zero is added.
 export function LiveUsageChart({ data }: { data: Reading[] }) {
@@ -47,7 +66,14 @@ export function LiveUsageChart({ data }: { data: Reading[] }) {
         {peaks.map((p, i) => <ReferenceArea key={i} x1={p.x1} x2={p.x2} fill="var(--peak)" fillOpacity={0.14} />)}
         <XAxis dataKey="t" tick={{ fontSize: 11, fill: "var(--muted)" }} interval="preserveStartEnd" minTickGap={32} />
         <YAxis unit=" kW" tick={{ fontSize: 11, fill: "var(--muted)" }} width={64} />
-        <Tooltip formatter={(v: number) => `${v.toFixed(2)} kW`} labelFormatter={l => `Time ${l}`} />
+        <Tooltip
+          contentStyle={tooltipContentStyle}
+          labelStyle={tooltipLabelStyle}
+          itemStyle={tooltipItemStyle}
+          cursor={{ stroke: "var(--grid)", strokeWidth: 1 }}
+          formatter={(v: number) => `${v.toFixed(2)} kW`}
+          labelFormatter={l => `Time ${l}`}
+        />
         <Line dataKey="kw" name="Power" stroke="var(--live)" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
         <Scatter dataKey="gapKw" name="Observed after gap" fill="var(--live)" />
         <Scatter dataKey="spike" name="Unusual spike" fill="var(--alert)" />

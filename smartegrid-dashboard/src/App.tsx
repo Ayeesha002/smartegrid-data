@@ -8,6 +8,7 @@ import { Recommendations } from "./pages/Recommendations";
 import { BackendRecommendations } from "./pages/BackendRecommendations";
 import { BackendSettings } from "./pages/BackendSettings";
 import { BackendAlerts } from "./pages/BackendAlerts";
+import { LiveSimulationPanel } from "./components/LiveSimulationPanel";
 import { addBatch, type Alert, type AlertState } from "./ux/alerts";
 import { DEFAULTS, price, type Settings as AppSettings } from "./ux/settings";
 import { useStored } from "./ux/storage";
@@ -52,9 +53,18 @@ export default function App() {
 
   const visiblePages = Object.keys(PAGES) as Page[];
   const apiStatus = live.health ? `Connected · v${live.health.version}` : "Checking";
-  const telemetryStatus = live.latestTimestamp
-    ? `Last source observation ${live.latestTimestamp.slice(0, 19)}`
-    : "Waiting for source telemetry";
+  const telemetryStatus = live.mode === "backend"
+    ? live.latestTelemetryTimestamp
+      ? `Last live observation ${live.latestTelemetryTimestamp.slice(0, 19)}`
+      : "Waiting for live telemetry"
+    : live.latestTimestamp
+      ? `Last source observation ${live.latestTimestamp.slice(0, 19)}`
+      : "Waiting for source telemetry";
+  const telemetryDot = live.mode === "backend"
+    ? live.status === "connected"
+      ? live.lastTelemetryReceivedAt === undefined ? "connecting" : "connected"
+      : live.status
+    : live.latestTimestamp ? "connected" : "connecting";
 
   return (
     <main>
@@ -66,7 +76,7 @@ export default function App() {
         <div className="connection-summary" role="status" aria-label="System connection status">
           <span className="status-item"><span className={`status-dot ${live.health ? "connected" : "connecting"}`} aria-hidden="true" /><strong>API</strong> {apiStatus}</span>
           <span className="status-item"><span className={`status-dot ${live.status}`} aria-hidden="true" /><strong>WebSocket</strong> {live.status}</span>
-          <span className="status-item"><span className={`status-dot ${live.latestTimestamp ? "connected" : "connecting"}`} aria-hidden="true" /><strong>Telemetry</strong> {telemetryStatus}</span>
+          <span className="status-item"><span className={`status-dot ${telemetryDot}`} aria-hidden="true" /><strong>Telemetry</strong> {telemetryStatus}</span>
         </div>
       </header>
       <nav aria-label="Pages">
@@ -77,6 +87,7 @@ export default function App() {
         ))}
       </nav>
       {live.error && <p className="errors connection-error" role="alert">{live.error}</p>}
+      {live.mode === "backend" && <LiveSimulationPanel live={live} />}
       {page === "overview" && <Dashboard {...priced} />}
       {page === "alerts" && (live.mode === "csv"
         ? <Alerts alerts={alerts} setState={setState} clear={() => setAlerts([])} />

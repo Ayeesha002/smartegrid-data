@@ -55,6 +55,17 @@ returned values.
 Latest readings are retained independently from chart history. A bounded chart
 history must never be used to replace a server-side full-period summary.
 
+## Live simulation status
+
+Backend mode shows a compact live-simulation panel. Its reception state is
+based on validated `telemetry.updated` WebSocket events received during the
+current connection; a connected socket with no event is shown as waiting, not
+as active telemetry. The panel reports the latest source measurement
+timestamp, browser receipt time, and distinct meter IDs observed in the live
+stream. It does not infer simulator speed or replay progress because those
+values are not part of the backend contract. Source timestamps remain naive,
+and the panel does not alter measurement intervals or analytical scheduling.
+
 ## Raw and processed telemetry
 
 The existing required `Reading` fields remain unchanged. The frontend type and

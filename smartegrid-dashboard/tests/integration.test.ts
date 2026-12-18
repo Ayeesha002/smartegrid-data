@@ -8,6 +8,7 @@ import { BusinessAnalysisCoordinator } from "../src/analytics/coordinator";
 import { commonAnalysisWindow } from "../src/analytics/range";
 import { aiAlerts, aiFindings, aiLoadShifting, aiRecommendations } from "../src/analytics/ai";
 import { dataSourceMode } from "../src/stream/mode";
+import { mergeTelemetryMeterIds, telemetryActivity } from "../src/stream/liveStatus";
 import { parseTelemetryMessage } from "../src/stream/protocol";
 import { reconnectDelay } from "../src/stream/reconnect";
 import { mergeHistory, mergeLatest } from "../src/stream/state";
@@ -524,6 +525,27 @@ assert(
   && dataSourceMode("ws") === "backend"
   && dataSourceMode(undefined) === "csv",
   "data source mode should support backend and ws aliases",
+);
+assert(
+  telemetryActivity("connected", undefined, 1_000) === "waiting",
+  "a connected WebSocket without an event must not be reported as active telemetry",
+);
+assert(
+  telemetryActivity("connected", 1_000, 5_000) === "receiving"
+  && telemetryActivity("connected", 1_000, 20_001) === "idle",
+  "live telemetry activity should expire when no new event is received",
+);
+assert(
+  telemetryActivity("reconnecting", 1_000, 1_001) === "idle"
+  && telemetryActivity("connecting", undefined, 1_001) === "unavailable",
+  "transport connectivity states must remain distinct from live reception",
+);
+assert(
+  JSON.stringify(mergeTelemetryMeterIds(
+    ["M002"],
+    [backendBase, { ...backendBase, meter_id: "M001" }],
+  )) === JSON.stringify(["M001", "M002"]),
+  "live meter tracking should deduplicate and sort observed meter identities",
 );
 
 const summaryFor = (start: string, end: string): EnergySummary => ({

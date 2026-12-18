@@ -44,6 +44,7 @@ import {
   type PhysicalCoverage,
 } from "./history";
 import { comparableTimestamp } from "../utils/time";
+import { mergeTelemetryMeterIds } from "./liveStatus";
 
 const MODE = dataSourceMode(import.meta.env.VITE_DATA_SOURCE);
 const HISTORY_HORIZON_HOURS = parseHistoryHorizonHours(import.meta.env.VITE_HISTORY_HORIZON_HOURS);
@@ -83,6 +84,9 @@ export interface LiveReadingsState {
   canControlReplay: boolean;
   combinedLatestPower: number;
   latestTimestamp?: string;
+  latestTelemetryTimestamp?: string;
+  lastTelemetryReceivedAt?: number;
+  telemetryMeterIds: string[];
   latestSynchronized: boolean;
   historyHorizonHours: number;
   togglePause: () => void;
@@ -144,6 +148,9 @@ export function useLiveReadings(): LiveReadingsState {
   const [status, setStatus] = useState<SourceStatus>("starting");
   const [error, setError] = useState<string>();
   const [paused, setPaused] = useState(false);
+  const [latestTelemetryTimestamp, setLatestTelemetryTimestamp] = useState<string>();
+  const [lastTelemetryReceivedAt, setLastTelemetryReceivedAt] = useState<number>();
+  const [telemetryMeterIds, setTelemetryMeterIds] = useState<string[]>([]);
   const sourceRef = useRef<ReadingSource>();
   const mountedRef = useRef(false);
   const syncRunRef = useRef(0);
@@ -221,6 +228,17 @@ export function useLiveReadings(): LiveReadingsState {
     summaryCoordinatorRef.current?.observe(readings);
     setLatestByMeter(current => mergeLatest(current, readings));
     setHistory(current => mergeHistory(current, readings, { horizonMs: HISTORY_HORIZON_MS }));
+  };
+
+  const observeLiveTelemetry = (readings: Reading[]) => {
+    if (MODE !== "backend" || readings.length === 0) return;
+    setLastTelemetryReceivedAt(Date.now());
+    setTelemetryMeterIds(current => mergeTelemetryMeterIds(current, readings));
+    setLatestTelemetryTimestamp(current => readings.reduce((latestValue, reading) => (
+      !latestValue || comparableTimestamp(reading.timestamp) > comparableTimestamp(latestValue)
+        ? reading.timestamp
+        : latestValue
+    ), current));
   };
 
   const clearBackendState = () => {
@@ -373,7 +391,10 @@ export function useLiveReadings(): LiveReadingsState {
       aiAnalysisCoordinatorRef.current = aiCoordinator;
     }
     const callbacks = {
-      onReadings: (readings: Reading[]) => applyReadings(readings, "stream"),
+      onReadings: (readings: Reading[]) => {
+        observeLiveTelemetry(readings);
+        applyReadings(readings, "stream");
+      },
       onStatus: (nextStatus: SourceStatus) => {
         if (!cancelled) {
           setStatus(nextStatus);
@@ -382,7 +403,14 @@ export function useLiveReadings(): LiveReadingsState {
       },
       onConnected: (reconnected: boolean) => {
         if (!cancelled && reconnected) {
-          recoveryBaselineRef.current = summaryCoordinatorRef.current?.getObservedRange();
+          // A demo restart can restore the exact same historical snapshot.
+          // Reset all in-memory state before recovery so old analyses and
+          // live-session counters cannot bleed into the new run.
+          clearBackendState();
+          setLatestTelemetryTimestamp(undefined);
+          setLastTelemetryReceivedAt(undefined);
+          setTelemetryMeterIds([]);
+          recoveryBaselineRef.current = undefined;
           recoveryFallbackRef.current = false;
           void syncFromRest(true);
         }
@@ -503,6 +531,9 @@ export function useLiveReadings(): LiveReadingsState {
     canControlReplay: MODE === "csv",
     combinedLatestPower: latest.reduce((total, reading) => total + reading.power_w, 0),
     latestTimestamp,
+    latestTelemetryTimestamp,
+    lastTelemetryReceivedAt,
+    telemetryMeterIds,
     latestSynchronized,
     historyHorizonHours: HISTORY_HORIZON_HOURS,
     togglePause,
