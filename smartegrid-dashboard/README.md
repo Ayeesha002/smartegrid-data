@@ -28,11 +28,12 @@ Use `VITE_DATA_SOURCE=backend` or the backward-compatible `VITE_DATA_SOURCE=ws` 
 - `GET /api/v1/meters/latest`
 - bounded, paginated `GET /api/v1/readings` queries per meter
 - `GET /api/v1/summary`
+- typed `POST /api/v1/analysis` Business Logic results and threshold alerts
 - `WS /ws/live` with `{ "type": "telemetry.updated", "version": "1.0", "data": [...] }` messages
 
 The WebSocket client validates the envelope, merges readings by meter and timestamp, ignores older REST snapshots, and reconnects with bounded exponential backoff. A reconnect or initial backend load triggers a bounded REST recovery sync for the configured visualization horizon. Summary requests refresh every five seconds using the server-side summary for the observed timestamp window; chart history is never used to replace aggregate metrics. Requests are cancellable and stale syncs cannot replace newer readings.
 
-The default chart horizon is 24 hours and can be changed with `VITE_HISTORY_HORIZON_HOURS`. Measurement interval, replay publishing cadence, and analytical aggregation interval remain independent. Historical timestamps are currently timezone-naive and are not silently converted to UTC or browser-local time. See [`docs/frontend-analytics-integration.md`](docs/frontend-analytics-integration.md) for the analytical integration requirements and outstanding backend contract decisions.
+The default chart horizon is 24 hours and can be changed with `VITE_HISTORY_HORIZON_HOURS`. Business Logic refreshes are coalesced on an approximately five-second cadence and can be configured with `VITE_ANALYSIS_REFRESH_MS`, `VITE_ANALYSIS_INTERVAL_SECONDS`, and `VITE_ANALYSIS_INCOMPLETE_WINDOW_POLICY`. Measurement interval, replay publishing cadence, and analytical aggregation interval remain independent. Historical timestamps are currently timezone-naive and are not silently converted to UTC or browser-local time. See [`docs/frontend-analytics-integration.md`](docs/frontend-analytics-integration.md) for the analytical integration requirements and outstanding backend contract decisions.
 
 To exercise the WebSocket protocol without the team backend:
 
@@ -47,7 +48,7 @@ The replay server implements the WebSocket envelope only; backend REST endpoints
 ## Project structure
 
 - `src/api/` – REST client and runtime response validation
-- `src/analytics/` – typed presentation states for future analytical adapters
+- `src/analytics/` – typed Business Logic presentation, range, and request coordination
 - `src/stream/` – CSV/WebSocket sources, reconnect handling, merge state, and the live-data hook
 - `src/components/LiveUsageChart.tsx` – power curve with tariff shading and anomaly dots
 - `src/components/MeterLoadBars.tsx` – current load by meter
@@ -55,7 +56,7 @@ The replay server implements the WebSocket envelope only; backend REST endpoints
 - `src/ux/` – browser-only demo rules, settings, report export, and local storage
 - `docs/frontend-analytics-integration.md` – frontend/backend analytical contract requirements
 
-The existing alerts, reports, and recommendations are deliberately available only in CSV/demo mode because their backend endpoints are not part of the current contract. Backend analytical fields such as cost, emissions, and anomaly counts remain unavailable when the API returns `null`; the UI does not invent replacement values.
+Backend mode now displays the documented Business Logic analysis and read-only threshold alerts. AI anomalies, AI alerts, recommendations, and report downloads remain unavailable because their backend contracts are not published. CSV/demo mode retains its browser-local alerts, reports, recommendations, and settings. Backend analytical fields such as cost and emissions remain unavailable when the API returns `null`; the UI does not invent replacement values.
 
 After a backend reconnect, the frontend resets its in-memory readings when the recovery snapshot is empty or older than the observed session. Without a backend session identifier, a restart that happens to replay an indistinguishable timestamp range cannot be detected perfectly.
 
