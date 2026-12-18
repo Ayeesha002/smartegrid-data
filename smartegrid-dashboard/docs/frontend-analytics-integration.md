@@ -18,13 +18,15 @@ interfaces:
 - `POST /api/v1/analysis` with `analysis_mode: "business_logic"`
 - `POST /api/v1/analysis` with optional `ai_analysis_mode: "retrospective_batch"`
   or `"live_causal"`; AI requests use a 3600-second analysis interval
+- `POST /api/v1/reports` for bounded synchronous PDF energy summaries or CSV
+  telemetry exports; the server provides the attachment filename
 - `WS /ws/live` with the existing `telemetry.updated` version `1.0` envelope
 
-The dashboard does not call separate alert, recommendation, report, or AI
-endpoints. AI results and read-only AI alerts/recommendations are nested in the
-documented analysis response. Report downloads, durable report jobs, and
-notification delivery remain unavailable in backend mode. CSV/demo mode retains
-its existing browser-local demonstrations.
+The dashboard does not call separate alert, recommendation, or AI endpoints.
+AI results and read-only AI alerts/recommendations are nested in the documented
+analysis response. Reports are synchronous, read-only downloads; durable report
+jobs and notification delivery remain unavailable. CSV/demo mode retains its
+existing browser-local demonstrations.
 
 ## Data flow and ownership
 
@@ -41,6 +43,7 @@ POST /analysis -----------------------------> typed Business Logic presentation
                                                 -> read-only threshold alerts
 POST /analysis + AI mode ------------------> hourly AI findings and alerts
                                                 -> retrospective recommendations
+POST /reports ------------------------------> server-generated PDF/CSV download
 ```
 
 The frontend owns transport validation, deduplication, ordering, bounded chart
@@ -244,10 +247,13 @@ means unavailable, not zero.
 
 ## Reports
 
-The current dashboard's CSV/PDF reports are demo-only and operate on local CSV
-history. Backend report integration remains pending a documented contract for
-scope, period, status, generation, download, and evidence metadata. No browser
-report calculation should be presented as a backend analytical report.
+Backend mode sends `POST /api/v1/reports` with 1–10 distinct meter IDs, a naive
+half-open `[start, end)` range, and `format: "pdf"` or `"csv"`. The backend
+rejects selections matching more than 10,000 readings rather than truncating
+them. PDF downloads are energy summaries; CSV downloads are bounded telemetry
+exports. The server-provided `Content-Disposition` filename is used for the
+browser download. AI findings and recommendations are not included in either
+format. CSV/demo mode continues to use its local report implementation.
 
 ## Published backend documentation discrepancies
 
@@ -270,7 +276,6 @@ document:
    calculated;
 3. carbon-factor semantics, source/version, units, and grid import/export
    treatment;
-4. report request/download behavior and whether generation is synchronous;
-5. authentication and authorization behavior; and
-6. complete-history query semantics when the requested period exceeds the
+4. authentication and authorization behavior; and
+5. complete-history query semantics when the requested period exceeds the
     bounded visualization horizon.
